@@ -1236,7 +1236,7 @@ int scan_basic_blocks(const attribute_code *code, code_analysis *analy) {
       bs[j] = bs[i];
       ts[i] = j++;
     } else {
-      free(bs[i].next);
+      arrfree(bs[i].next);
     }
   }
   // Renumber edges and add "prev" edges
