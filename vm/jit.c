@@ -371,7 +371,8 @@ static void fc(jctx *c, u8 sub) {
  * batch: type 0 is the compiled function's, and the rest are the runtime helpers' signatures the bodies call through
  */
 #define JIT_BATCH_SIZE 64
-#define JIT_BATCH_WAIT 1000
+// Amortize dlopen across more methods during startup. A full batch or a hot loop still flushes immediately.
+#define JIT_BATCH_WAIT 4000
 #define JIT_PENDING (-2)
 
 typedef struct {

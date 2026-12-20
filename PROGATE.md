@@ -417,13 +417,23 @@ JS のホストから呼ぶ口（`bjvm_jit.install`）が無くなったので�
   `env.memory`・`env.__indirect_function_table` で import し、`f0`・`f1`… を export する）にして一時ファイルへ書き、
   dlopen(3) で読む（実行できるメモリを書けない Linux の JIT が生成したコードを読むのと同じ形）。関数のポインタは
   dlsym(3) で引く。dlopen 1 回はコンパイルと同じくらい掛かり、javac 1 回で約 1000 メソッドを組むので、メソッドを
-  `JIT_BATCH_SIZE`（64）まで溜めてまとめて読む。溜まっている間はインタプリタで走り、さらに `JIT_BATCH_WAIT`（1000）回
-  入ったら溜まった分を読む。`BJVM_JIT_STATS` を置くと、終わるときに読んだ数・読めなかった数・モジュールの数を stderr へ出す
+  `JIT_BATCH_SIZE`（64）まで溜めてまとめて読む。溜まっている間はインタプリタで走り、さらに `JIT_BATCH_WAIT`（4000）回
+  入ったら溜まった分を読む。コンパイラ起動時に小さな共有オブジェクトが多数できるのを抑えるため、読み込みを
+  待つ上限だけを延ばした。コンパイル開始は従来どおり既定で 1000 回、ループが続く場合は待たずに読む。
+  `BJVM_JIT_STATS` を置くと、終わるときに読んだ数・読めなかった数・モジュールの数を stderr へ出す
 - `natives/share/sun/nio/ch/UnixFileDispatcherImpl.c` … `lock0`・`release0` を fcntl(2) のレコードロックにした
   （OpenJDK と同じ。以前は「WASI に口が無い」として成功したふりをしていた）
 - `natives/share/java/io/FileInputStream.c` … `available0` の「FIONREAD が失敗したらサイズ - 位置」の代わりを外した
   （カーネルの FIONREAD が普通のファイルにも Linux と同じく答える）
 - `cmake/LinuxMuslSupport.cmake` … 説明を「カーネルが起こすプログラム」に直した。`-rdynamic` は名前を見せるために残す
+
+## コンパイラ起動時のクラス読み込み
+
+- `vm/classfile.c` … `Code` の長さはバイト単位で、命令数とは異なる。デコードとバイト位置から命令番号への
+  換算にはクラス単位の作業領域を使い、クラスが保持する配列には実際の命令数だけを写す。分岐や例外の位置を
+  変換してから作業領域を再利用する。正常終了時も形式エラー時もこの領域は解放する。
+- `vm/analysis.c` … JDK のクラスを解析するテストで見つかった、到達しない基本ブロックの辺の解放を修正。
+  辺の配列は `stb_ds` で確保しているので、ほかのブロックと同様に `arrfree` で解放する。
 
 ## upstream に追従するとき
 
