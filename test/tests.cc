@@ -120,8 +120,30 @@ TEST_CASE("SignaturePolymorphic methods found") {
   // TODO
 }
 
-TEST_CASE("Malformed classfiles") {
-  // TODO
+TEST_CASE("Code attributes keep their instructions when the next method reuses the decode buffer") {
+  auto file = ReadFile("test_files/advanced_lambda/Main.class").value();
+  classdesc cls{};
+  REQUIRE(parse_classfile(file.data(), file.size(), &cls, nullptr) == PARSE_SUCCESS);
+  // A short constructor, a longer main and several smaller lambda bodies exercise growth and reuse.
+  REQUIRE(cls.methods_count > 2);
+  auto *ctor = cls.methods[0].code;
+  REQUIRE(ctor != nullptr);
+  REQUIRE(ctor->max_formal_pc == 5);
+  REQUIRE(ctor->insn_count == 3);
+  REQUIRE(ctor->code[0].original_pc == 0);
+  REQUIRE(ctor->code[1].original_pc == 1);
+  REQUIRE(ctor->code[2].original_pc == 4);
+  for (int i = 0; i < cls.indy_insns_count; ++i)
+    REQUIRE(cls.indy_insns[i]->kind == insn_invokedynamic);
+  REQUIRE(cls.indy_insns_count > 0);
+  free_classfile(cls);
+}
+
+TEST_CASE("Malformed classfiles release the decode buffer on a late format error") {
+  auto file = ReadFile("test_files/advanced_lambda/Main.class").value();
+  file.pop_back(); // truncate a class attribute after all methods have been decoded
+  classdesc cls{};
+  REQUIRE(parse_classfile(file.data(), file.size(), &cls, nullptr) == PARSE_ERR);
 }
 
 TEST_CASE("Interning") {

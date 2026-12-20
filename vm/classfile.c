@@ -147,7 +147,9 @@ typedef struct {
   constant_pool *cp;
   arena *arena;
   int current_code_max_pc;
-  void *temp_allocation;
+  // Reuse one decode buffer per class. The current pointer must survive a format error's longjmp.
+  bytecode_insn *volatile scratch;
+  size_t scratch_capacity;
 
   int indy_insns_count;
 } classfile_parse_ctx;
@@ -1191,27 +1193,37 @@ static attribute_code parse_code_attribute(cf_byteslice attr_reader, classfile_p
   u16 max_locals = reader_next_u16(&attr_reader, "max locals");
   u32 code_length = reader_next_u32(&attr_reader, "code length");
 
+  if (!code_length || code_length > UINT16_MAX) // JVMS 4.7.3
+    format_error_static("invalid code length");
   const u8 *code_start = attr_reader.bytes;
 
   cf_byteslice code_reader = reader_get_slice(&attr_reader, code_length, "code");
-  bytecode_insn *code = arena_alloc(ctx->arena, code_length, sizeof(bytecode_insn));
+  // A byte is an upper bound of one instruction, not necessarily an instruction. The temporary
+  // PC map follows the decoded instructions in the same allocation, sized for the worst case.
+  if (ctx->scratch_capacity < code_length) {
+    bytecode_insn *next = realloc(ctx->scratch, code_length * (sizeof(bytecode_insn) + sizeof(int)));
+    if (!next)
+      format_error_static("out of memory parsing code");
+    ctx->scratch = next;
+    ctx->scratch_capacity = code_length;
+  }
+  bytecode_insn *decoded = ctx->scratch;
 
   ctx->current_code_max_pc = code_length;
 
-  int *pc_to_insn = malloc(code_length * sizeof(int)); // -1 = no corresponding instruction to that PC
-  ctx->temp_allocation = pc_to_insn;
+  int *pc_to_insn = (int *)(decoded + code_length); // -1 for bytes inside an instruction
   memset(pc_to_insn, -1, code_length * sizeof(int));
 
   int insn_count = 0;
   while (code_reader.len > 0) {
     int pc = code_reader.bytes - code_start;
     pc_to_insn[pc] = insn_count;
-    code[insn_count] = parse_insn(&code_reader, pc, ctx);
-    ctx->indy_insns_count += code[insn_count].kind == insn_invokedynamic;
+    decoded[insn_count] = parse_insn(&code_reader, pc, ctx);
+    ctx->indy_insns_count += decoded[insn_count].kind == insn_invokedynamic;
     ++insn_count;
   }
 
-  convert_pcs_to_insn_indices(code, insn_count, pc_to_insn, code_length);
+  convert_pcs_to_insn_indices(decoded, insn_count, pc_to_insn, code_length);
 
   u16 exception_table_length = reader_next_u16(&attr_reader, "exception table length");
   attribute_exception_table *table = nullptr;
@@ -1242,8 +1254,9 @@ static attribute_code parse_code_attribute(cf_byteslice attr_reader, classfile_p
     }
   }
 
-  free(pc_to_insn);
-  ctx->temp_allocation = nullptr;
+  // Keep only actual instructions. Finish the copy before nested attributes can reuse scratch.
+  bytecode_insn *code = arena_alloc(ctx->arena, insn_count, sizeof(bytecode_insn));
+  memcpy(code, decoded, insn_count * sizeof(bytecode_insn));
 
   u16 attributes_count = reader_next_u16(&attr_reader, "code attributes count");
   attribute *attributes = arena_alloc(ctx->arena, attributes_count, sizeof(attribute));
@@ -1645,7 +1658,7 @@ parse_result_t parse_classfile(const u8 *bytes, size_t len, classdesc *result, h
 
   if (setjmp(format_error_jmp_buf)) {
     arena_uninit(&cf->arena);
-    free(ctx.temp_allocation);
+    free(ctx.scratch);
     if (error) {
       *error = make_heap_str_from((slice){.chars = format_error_msg, .len = strlen(format_error_msg)});
     }
@@ -1773,5 +1786,6 @@ parse_result_t parse_classfile(const u8 *bytes, size_t len, classdesc *result, h
     }
   }
 
+  free(ctx.scratch);
   return PARSE_SUCCESS;
 }
