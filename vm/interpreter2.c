@@ -480,6 +480,7 @@ DECLARE_ASYNC(int, resolve_insn,
                 invoked_method(resolve_getfield_putfield)
                 invoked_method(resolve_invokestatic)
                 invoked_method(resolve_new_inst)
+                invoked_method(resolve_methodref)
               )
 );
 
@@ -500,6 +501,11 @@ DEFINE_ASYNC(resolve_insn) {
   if (kind == insn_invokestatic) {
     AWAIT(resolve_invokestatic, args->thread, args->inst);
     ASYNC_RETURN(get_async_result(resolve_invokestatic));
+  }
+  if (kind == insn_invokevirtual || kind == insn_invokespecial || kind == insn_invokeinterface) {
+    // Only the method reference. The instruction rewrites itself once it runs again with the reference resolved
+    AWAIT(resolve_methodref, args->thread, &args->inst->cp->methodref);
+    ASYNC_RETURN(get_async_result(resolve_methodref));
   }
   UNREACHABLE();
   ASYNC_END_VOID();
@@ -2121,18 +2127,9 @@ __attribute__((noinline)) static s64 invokevirtual_impl_void(ARGS_VOID) {
     return RETVAL_EXCEPTION_THROWN;
   }
 
-  resolve_methodref_t ctx = {};
-  ctx.args.thread = thread;
-
-  ctx.args.info = &insn->cp->methodref;
-  thread->stack.synchronous_depth++; // TODO remove
-  future_t fut = resolve_methodref(&ctx);
-  CHECK(fut.status == FUTURE_READY);
-  thread->stack.synchronous_depth--;
-  if (thread->current_exception) {
-    return RETVAL_EXCEPTION_THROWN;
-  }
-  method_info = &insn->cp->methodref;
+  // Resolving initializes the class, which may run for longer than a time slice or wait for another thread
+  if (!method_info->resolved)
+    TryResolve(thread, insn, frame, sp);
   mark_insn_returns(insn);
 
   // If we found a signature-polymorphic method, transmogrify into a insn_invokesigpoly
@@ -2181,16 +2178,9 @@ __attribute__((noinline)) static s64 invokespecial_impl_void(ARGS_VOID) {
     return RETVAL_EXCEPTION_THROWN;
   }
 
-  resolve_methodref_t ctx = {};
-  ctx.args.thread = thread;
-  ctx.args.info = &insn->cp->methodref;
-  future_t fut = resolve_methodref(&ctx);
-  CHECK(fut.status == FUTURE_READY);
-  if (thread->current_exception) {
-    return RETVAL_EXCEPTION_THROWN;
-  }
+  if (!method_info->resolved)
+    TryResolve(thread, insn, frame, sp);
 
-  method_info = &insn->cp->methodref;
   classdesc *lookup_on = method_info->resolved->my_class;
   cp_method *method = frame->method;
 
@@ -2264,15 +2254,9 @@ __attribute__((noinline)) static s64 invokeinterface_impl_void(ARGS_VOID) {
     return RETVAL_EXCEPTION_THROWN;
   }
 
-  resolve_methodref_t ctx = {};
-  ctx.args.thread = thread;
-  ctx.args.info = &insn->cp->methodref;
-  future_t fut = resolve_methodref(&ctx);
-  CHECK(fut.status == FUTURE_READY);
-  if (thread->current_exception)
-    return RETVAL_EXCEPTION_THROWN;
+  if (!method_info->resolved)
+    TryResolve(thread, insn, frame, sp);
 
-  method_info = &insn->cp->methodref;
   if (!(method_info->resolved->my_class->access_flags & ACCESS_INTERFACE)) {
     insn->kind = insn_invokevirtual;
     JMP_VOID
