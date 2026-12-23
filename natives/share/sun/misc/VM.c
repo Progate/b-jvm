@@ -16,3 +16,14 @@ DECLARE_NATIVE("jdk/internal/misc", VM, getNanoTimeAdjustment, "(J)J") {
     return (stack_value){.l = -1};
   return (stack_value){.l = (seconds - offset_secs) * 1000000000 + (now_us % 1000000) * 1000};
 }
+
+// The loader of the innermost frame that is not the JDK's, or nullptr. ObjectInputStream resolves classes with it
+DECLARE_NATIVE("jdk/internal/misc", VM, latestUserDefinedLoader0, "()Ljava/lang/ClassLoader;") {
+  for (stack_frame *frame = thread->stack.top; frame; frame = frame->prev) {
+    classdesc *cd = frame->method->my_class;
+    object loader = cd->is_app_class ? system_classloader(thread)->java_mirror : cd->classloader->java_mirror;
+    if (loader)
+      return (stack_value){.obj = loader};
+  }
+  return value_null();
+}
