@@ -914,6 +914,12 @@ TEST_CASE("GC while a class loader resolves the class of an invocation") {
   REQUIRE(result.stdout_ == "target\nlabeled\n");
 }
 
+// Every Method is a GC root. One relocated twice points to a neighbour, and Parameter reads its executable from there
+TEST_CASE("Parameters of methods whose mirrors were moved by a GC") {
+  auto result = run_test_case("test_files/parameters_across_gc/", true, "ParametersAcrossGc");
+  REQUIRE(result.stdout_ == "ok\n");
+}
+
 // Deep enough that StackWalker fetches more than one batch, read to the end, stopped early, and left by an exception
 TEST_CASE("StackWalker on a deep stack") {
   auto result = run_test_case("test_files/deep_stack_walk/", true, "DeepStackWalk");

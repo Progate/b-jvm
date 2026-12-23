@@ -63,8 +63,9 @@ static void enumerate_reflection_roots(gc_ctx *ctx, classdesc *desc) {
 
   // Push all the method mirrors
   for (int i = 0; i < desc->methods_count; ++i) {
+    // reflection_method and reflection_ctor are one union. A root pushed twice is relocated twice, and the second time
+    // sends it to whatever object used to live at its new address
     PUSH_ROOT(&desc->methods[i].reflection_method);
-    PUSH_ROOT(&desc->methods[i].reflection_ctor);
   }
 
   // Push all the field mirrors
@@ -235,7 +236,7 @@ static void major_gc_enumerate_gc_roots(gc_ctx *ctx) {
 
   // Scheduler roots
   if (vm->scheduler) {
-    rr_scheduler_enumerate_gc_roots(vm->scheduler, ctx->roots);
+    rr_scheduler_enumerate_gc_roots(vm->scheduler, &ctx->roots);
   }
 }
 
