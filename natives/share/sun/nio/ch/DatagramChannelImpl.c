@@ -57,7 +57,7 @@ DECLARE_ASYNC_NATIVE("sun/nio/ch", DatagramChannelImpl, receive0, "(Ljava/io/Fil
       continue;
     }
     if (nread < 0) {
-      bjvm_throw_sock(thread, errno, "receive");
+      bjvm_throw_sock(thread, errno);
       ASYNC_RETURN(value_null());
     }
     if (src.sin_family == AF_INET)
@@ -99,7 +99,7 @@ DECLARE_ASYNC_NATIVE("sun/nio/ch", DatagramChannelImpl, send0, "(Ljava/io/FileDe
       continue;
     }
     if (nwritten < 0) {
-      bjvm_throw_sock(thread, errno, "send");
+      bjvm_throw_sock(thread, errno);
       ASYNC_RETURN(value_null());
     }
     ASYNC_RETURN((stack_value){.i = (s32)nwritten});
