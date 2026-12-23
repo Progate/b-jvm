@@ -507,15 +507,33 @@ DECLARE_NATIVE("java/lang", Class, getProtectionDomain0, "()Ljava/security/Prote
 }
 
 DECLARE_NATIVE("java/lang", Class, isRecord0, "()Z") {
-  classdesc *desc = unmirror_class(obj->obj);
-  return (stack_value){.i = !!(desc->access_flags & 0x10000)};
+  // No access flag marks a record: it is the Record attribute that does (the Java side checks the superclass)
+  return (stack_value){.i = !!find_attribute_by_kind(unmirror_class(obj->obj), ATTRIBUTE_KIND_RECORD)};
 }
 
 DECLARE_NATIVE("java/lang", Class, getRecordComponents0, "()[Ljava/lang/reflect/RecordComponent;") {
-  classdesc *rc = bootstrap_lookup_class(thread, STR("java/lang/reflect/RecordComponent"));
-  if (!rc)
+  classdesc *desc = unmirror_class(obj->obj);
+  attribute *attr = find_attribute_by_kind(desc, ATTRIBUTE_KIND_RECORD);
+  int count = attr ? attr->record.count : 0;
+  classdesc *RecordComponent = bootstrap_lookup_class(thread, STR("java/lang/reflect/RecordComponent"));
+  if (!RecordComponent)
     return value_null();
-  return (stack_value){.obj = CreateObjectArray1D(thread, rc, 0)};
+  handle *array = make_handle(thread, CreateObjectArray1D(thread, RecordComponent, count));
+  for (int i = 0; array->obj && i < count; ++i) {
+    reflect_create_record_component_t ctx = {.args = {thread, desc, attr->record.components + i}};
+    thread->stack.synchronous_depth++;
+    future_t f = reflect_create_record_component(&ctx);
+    CHECK(f.status == FUTURE_READY);
+    thread->stack.synchronous_depth--;
+    if (thread->current_exception) {
+      drop_handle(thread, array);
+      return value_null();
+    }
+    ReferenceArrayStore(array->obj, i, ctx._result);
+  }
+  object result = array->obj;
+  drop_handle(thread, array);
+  return (stack_value){.obj = result};
 }
 
 DECLARE_NATIVE("java/lang", Class, getNestMembers0, "()[Ljava/lang/Class;") {

@@ -5,6 +5,7 @@
 #include "objects.h"
 
 #include <cached_classdescs.h>
+#include <linkage.h>
 #include <reflection.h>
 
 DEFINE_ASYNC(reflect_initialize_field) {
@@ -193,6 +194,79 @@ oom: // OOM while creating the Method
 #undef method
 #undef cd
   ASYNC_END_VOID()
+}
+
+DEFINE_ASYNC(reflect_create_record_component) {
+#define thread (self->args.thread)
+#define cd (self->args.cd)
+#define component (self->args.component)
+#define RC (self->result->obj)
+
+  classdesc *RecordComponent = bootstrap_lookup_class(thread, STR("java/lang/reflect/RecordComponent"));
+  if (!RecordComponent || link_class(thread, RecordComponent))
+    ASYNC_RETURN(nullptr);
+  self->result = make_handle(thread, new_object(thread, RecordComponent));
+  if (!RC)
+    goto fail;
+
+  StoreFieldObject(RC, "java/lang/Class", "clazz", (void *)get_class_mirror(thread, cd));
+  object value = MakeJStringFromModifiedUTF8(thread, component->name, true);
+  if (!value)
+    goto fail;
+  StoreFieldObject(RC, "java/lang/String", "name", value);
+
+  AWAIT(load_class_of_field_descriptor, thread, cd->classloader, component->descriptor);
+  if (thread->current_exception)
+    goto fail;
+  value = (void *)get_class_mirror(thread, get_async_result(load_class_of_field_descriptor));
+  StoreFieldObject(RC, "java/lang/Class", "type", value);
+
+  // The accessor is the method of the component's name that takes nothing and returns the component's type
+  INIT_STACK_STRING(accessor_descriptor, MAX_CF_NAME_LENGTH + 4);
+  accessor_descriptor = bprintf(accessor_descriptor, "()%.*s", fmt_slice(component->descriptor));
+  self->accessor = method_lookup(cd, component->name, accessor_descriptor, false, false);
+  if (self->accessor) {
+    if (!self->accessor->reflection_method) {
+      AWAIT(reflect_initialize_method, thread, cd, self->accessor);
+      if (thread->current_exception)
+        goto fail;
+    }
+    StoreFieldObject(RC, "java/lang/reflect/Method", "accessor", (void *)self->accessor->reflection_method);
+  }
+
+  for (int i = 0; i < component->attributes_count; ++i) {
+    const attribute *attr = component->attributes + i;
+    if (attr->kind == ATTRIBUTE_KIND_SIGNATURE) {
+      value = MakeJStringFromModifiedUTF8(thread, attr->signature.utf8, true);
+      if (value)
+        StoreFieldObject(RC, "java/lang/String", "signature", value);
+    } else if (attr->kind == ATTRIBUTE_KIND_RUNTIME_VISIBLE_ANNOTATIONS) {
+      value = CreateByteArray(thread, attr->annotations.data, attr->annotations.length);
+      if (value)
+        __obj_store_field(RC, STR("annotations"), (stack_value){.obj = value}, STR("[B"));
+    } else if (attr->kind == ATTRIBUTE_KIND_RUNTIME_VISIBLE_TYPE_ANNOTATIONS) {
+      value = CreateByteArray(thread, attr->type_annotations.data, attr->type_annotations.length);
+      if (value)
+        __obj_store_field(RC, STR("typeAnnotations"), (stack_value){.obj = value}, STR("[B"));
+    } else {
+      continue;
+    }
+    if (!value)
+      goto fail;
+  }
+
+  value = RC;
+  drop_handle(thread, self->result);
+  ASYNC_RETURN(value);
+
+fail:
+  drop_handle(thread, self->result);
+
+#undef RC
+#undef thread
+#undef cd
+#undef component
+  ASYNC_END(nullptr);
 }
 
 static obj_header *get_method_parameters(vm_thread *thread, cp_method *method,

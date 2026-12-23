@@ -1333,6 +1333,27 @@ static void parse_inner_classes_attribute(cf_byteslice attr_reader, attribute *a
   }
 }
 
+// 4.7.30. The Record Attribute. Its presence is what makes a class a record (a record may have no components)
+// NOLINTNEXTLINE(misc-no-recursion)
+static void parse_record_attribute(cf_byteslice attr_reader, attribute *attr, classfile_parse_ctx *ctx) {
+  attr->kind = ATTRIBUTE_KIND_RECORD;
+  int count = attr->record.count = reader_next_u16(&attr_reader, "record components count");
+  record_component_info *components = attr->record.components =
+      arena_alloc(ctx->arena, count, sizeof(record_component_info));
+  for (int i = 0; i < count; ++i) {
+    record_component_info *component = components + i;
+    component->name =
+        checked_get_utf8(ctx->cp, reader_next_u16(&attr_reader, "record component name"), "record component name");
+    check_unqualified_name(component->name, false, "record component name");
+    component->descriptor = checked_get_utf8(ctx->cp, reader_next_u16(&attr_reader, "record component descriptor"),
+                                             "record component descriptor");
+    component->attributes_count = reader_next_u16(&attr_reader, "record component attributes count");
+    component->attributes = arena_alloc(ctx->arena, component->attributes_count, sizeof(attribute));
+    for (int j = 0; j < component->attributes_count; ++j)
+      parse_attribute(&attr_reader, ctx, component->attributes + j);
+  }
+}
+
 // NOLINTNEXTLINE(misc-no-recursion)
 static void parse_attribute(cf_byteslice *reader, classfile_parse_ctx *ctx, attribute *attr) {
   u16 index = reader_next_u16(reader, "method attribute name");
@@ -1390,6 +1411,8 @@ static void parse_attribute(cf_byteslice *reader, classfile_parse_ctx *ctx, attr
           &checked_cp_entry(ctx->cp, reader_next_u16(&attr_reader, "nest member index"), CP_KIND_CLASS, "nest member")
                ->class_info;
     }
+  } else if (utf8_equals(attr->name, "Record")) {
+    parse_record_attribute(attr_reader, attr, ctx);
   } else if (utf8_equals(attr->name, "SourceFile")) {
     attr->kind = ATTRIBUTE_KIND_SOURCE_FILE;
     attr->source_file.name =
