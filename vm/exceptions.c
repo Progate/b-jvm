@@ -21,17 +21,21 @@ void raise_exception_object(vm_thread *thread, object obj) {
 #undef T
 }
 
-[[noreturn]] static void vm_exception_was_not_initialized(slice name) {
-  fprintf(stderr, "VM-generated exceptions should be initialised at VM boot\n");
-  fprintf(stderr, "Raising exception of type %.*s\n", fmt_slice(name));
-  abort();
-}
-
 int raise_vm_exception(vm_thread *thread, const slice exception_name, slice msg_utf8) {
   classdesc *classdesc = bootstrap_lookup_class(thread, exception_name);
   DCHECK(!thread->current_exception);
+  if (!classdesc)
+    return -1; // the exception saying why is pending
+  // The ones the VM itself throws are initialised at boot (see cached_classdescs.h). Natives throw others, e.g.
+  // SocketException for the first refused connection
   if (unlikely(classdesc->state != CD_STATE_INITIALIZED)) {
-    vm_exception_was_not_initialized(exception_name);
+    initialize_class_t ctx = {.args = {thread, classdesc}};
+    thread->stack.synchronous_depth++;
+    future_t fut = initialize_class(&ctx);
+    CHECK(fut.status == FUTURE_READY);
+    thread->stack.synchronous_depth--;
+    if (thread->current_exception)
+      return -1;
   }
 
   // Create the exception object
