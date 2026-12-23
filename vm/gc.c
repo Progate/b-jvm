@@ -159,7 +159,7 @@ static void push_thread_roots(gc_ctx *ctx, vm_thread *thr) {
   }
 
   // Non-null local handles
-  for (int i = 0; i < thr->handles_capacity; ++i) {
+  for (int i = 0; i < thr->handles_end; ++i) {
     PUSH_ROOT(&thr->handles[i].obj);
   }
 

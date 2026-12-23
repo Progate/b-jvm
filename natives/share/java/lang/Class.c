@@ -191,7 +191,9 @@ DECLARE_NATIVE("java/lang", Class, getPermittedSubclasses0, "()[Ljava/lang/Class
     cp_class_info *info = permitted->entries[i];
     ((object *)ArrayData(array->obj))[i] = (void *)get_class_mirror(thread, info->classdesc);
   }
-  return (stack_value){.obj = array->obj};
+  object result = array->obj;
+  drop_handle(thread, array);
+  return (stack_value){.obj = result};
 }
 
 DECLARE_NATIVE("java/lang", Class, initClassName, "()Ljava/lang/String;") {
@@ -205,6 +207,13 @@ DECLARE_NATIVE("java/lang", Class, initClassName, "()Ljava/lang/String;") {
   void *str = MakeJStringFromModifiedUTF8(thread, name, true);
   StoreFieldObject(obj->obj, "java/lang/String", "name", str);
   return (stack_value){.obj = str};
+}
+
+// The array class with that many dimensions of the given type (the type itself for 0)
+static classdesc *make_array_classdesc(vm_thread *thread, classdesc *type, int dimensions) {
+  for (int i = 0; i < dimensions; ++i)
+    type = get_or_create_array_classdesc(thread, type);
+  return type;
 }
 
 DECLARE_NATIVE("java/lang", Class, forName0,
@@ -225,7 +234,30 @@ DECLARE_NATIVE("java/lang", Class, forName0,
       return value_null();
     }
   } else {
-    // Invoke findClass on the classloader
+    // Class loaders only know the classes themselves: an array ("[Lapp.Item;") is made here from its element
+    slice element = hslc(name_str);
+    int dimensions = 0;
+    while (element.len > 0 && element.chars[0] == '[')
+      dimensions++, element = subslice(element, 1);
+    if (dimensions && element.len == 1 && strchr("BCDFIJSZ", element.chars[0])) {
+      c = make_array_classdesc(thread, primitive_classdesc(thread, read_type_kind_char(element.chars[0])), dimensions);
+      goto found;
+    }
+    if (dimensions && (element.len < 3 || element.chars[0] != 'L' || element.chars[element.len - 1] != ';')) {
+      raise_vm_exception(thread, STR("java/lang/ClassNotFoundException"), hslc(name_str));
+      free_heap_str(name_str);
+      return value_null();
+    }
+    if (dimensions) {
+      heap_string dotted = make_heap_str_from(subslice_to(element, 1, element.len - 1));
+      exchange_slashes_and_dots((slice *)&dotted, hslc(dotted));
+      name_obj = MakeJStringFromModifiedUTF8(thread, hslc(dotted), false);
+      free_heap_str(dotted);
+      if (!name_obj)
+        goto oom;
+      classloader = args[2].handle->obj; // the string may have moved it
+    }
+
     cp_method *find_class = method_lookup(classloader->descriptor, STR("loadClass"),
                                           STR("(Ljava/lang/String;)Ljava/lang/Class;"), true, false);
     CHECK(find_class);
@@ -240,9 +272,10 @@ DECLARE_NATIVE("java/lang", Class, forName0,
       raise_vm_exception(thread, STR("java/lang/ClassNotFoundException"), hslc(name_str));
       return value_null();
     }
-    c = unmirror_class(result.obj);
+    c = make_array_classdesc(thread, unmirror_class(result.obj), dimensions);
   }
 
+found:;
   int error = link_class(thread, c);
   CHECK(!error);
 

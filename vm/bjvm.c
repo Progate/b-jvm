@@ -156,16 +156,21 @@ handle *make_handle_impl(vm_thread *thread, obj_header *obj, [[maybe_unused]] co
                          [[maybe_unused]] int line_no) {
   if (!obj)
     return &thread->null_handle;
-  for (int i = 0; i < thread->handles_capacity; ++i) {
-    handle *h = &thread->handles[i];
-    if (!h->obj) {
-      h->obj = obj;
+  handle *h = nullptr;
+  if (thread->free_handle != HANDLE_NONE) {
+    h = &thread->handles[thread->free_handle];
+    thread->free_handle = h->next_free;
+  } else if (likely(thread->handles_end < thread->handles_capacity)) {
+    h = &thread->handles[thread->handles_end++];
+  }
+  if (likely(h)) {
+    h->obj = obj;
+    h->next_free = HANDLE_IN_USE;
 #if DCHECKS_ENABLED
-      h->line = line_no;
-      h->filename = file_name;
+    h->line = line_no;
+    h->filename = file_name;
 #endif
-      return thread->handles + i;
-    }
+    return h;
   }
 
 #if DCHECKS_ENABLED
@@ -187,7 +192,19 @@ void drop_handle(vm_thread *thread, handle *handle) {
   if (!handle || handle == &thread->null_handle)
     return;
   DCHECK(handle >= thread->handles && handle < thread->handles + thread->handles_capacity);
+  if (handle->next_free != HANDLE_IN_USE)
+    return; // already dropped: linking it twice would hand the same handle out to two owners
   handle->obj = nullptr;
+  handle->next_free = thread->free_handle;
+  thread->free_handle = (s32)(handle - thread->handles);
+}
+
+static void init_handles(vm_thread *thread) {
+  constexpr int HANDLES_CAPACITY = 8192; // expand this as necessary for the VM to run
+  thread->handles = calloc(1, sizeof(handle) * HANDLES_CAPACITY);
+  thread->handles_capacity = HANDLES_CAPACITY;
+  thread->handles_end = 0;
+  thread->free_handle = HANDLE_NONE;
 }
 
 // For each argument, if it's a reference, wrap it in a handle; otherwise
@@ -910,9 +927,7 @@ vm_thread *create_main_thread(vm *vm, thread_options options) {
   thr->stack.frame_buffer = calloc(1, thr->stack.frame_buffer_capacity = options.stack_space);
   thr->stack.frame_buffer_end = thr->stack.frame_buffer + options.stack_space;
   thr->js_jit_enabled = options.js_jit_enabled;
-  constexpr int HANDLES_CAPACITY = 8192; // expand this as necessary for the VM to run
-  thr->handles = calloc(1, sizeof(handle) * HANDLES_CAPACITY);
-  thr->handles_capacity = HANDLES_CAPACITY;
+  init_handles(thr);
 
   thr->stack.async_call_stack = calloc(1, 0x20);
   thr->tid = vm->next_tid++;
@@ -1072,9 +1087,7 @@ vm_thread *create_vm_thread(vm *vm, vm_thread *creator_thread, struct native_Thr
   thr->stack.frame_buffer = calloc(1, thr->stack.frame_buffer_capacity = options.stack_space);
   thr->stack.frame_buffer_end = thr->stack.frame_buffer + options.stack_space;
   thr->js_jit_enabled = options.js_jit_enabled;
-  const int HANDLES_CAPACITY = 8192;
-  thr->handles = calloc(1, sizeof(handle) * HANDLES_CAPACITY);
-  thr->handles_capacity = HANDLES_CAPACITY;
+  init_handles(thr);
 
   thr->stack.async_call_stack = calloc(1, 0x20);
   thr->tid = vm->next_tid++;
@@ -1183,8 +1196,10 @@ DEFINE_ASYNC(resolve_method_type) {
     AWAIT(load_class_of_field_descriptor, thread, self->args.cl, method->args[i].unparsed);
 
     classdesc *arg_desc = get_async_result(load_class_of_field_descriptor);
-    if (!arg_desc)
+    if (!arg_desc) {
+      drop_handle(thread, self->ptypes);
       ASYNC_RETURN(nullptr);
+    }
 
     object mirror = (void *)get_class_mirror(thread, arg_desc);
     *((struct native_Class **)ArrayData(self->ptypes->obj) + i) = (void *)mirror;
@@ -1192,8 +1207,10 @@ DEFINE_ASYNC(resolve_method_type) {
 
   AWAIT(load_class_of_field_descriptor, thread, self->args.cl, method->return_type.unparsed);
   classdesc *ret_desc = get_async_result(load_class_of_field_descriptor);
-  if (!ret_desc)
+  if (!ret_desc) {
+    drop_handle(thread, self->ptypes);
     ASYNC_RETURN(nullptr);
+  }
   struct native_Class *rtype = get_class_mirror(thread, ret_desc);
   // Call <init>(Ljava/lang/Class;[Ljava/lang/Class;Z)V
   classdesc *MethodType = cached_classes(thread->vm)->method_type;

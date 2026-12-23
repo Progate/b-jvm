@@ -68,6 +68,8 @@ void free_thread_info(rr_scheduler *scheduler, thread_info *info) {
   monitor_notify_all(scheduler, (obj_header *)info->thread->thread_obj);
 
   arrfree(info->call_queue);
+  if (info->thread->started_by_java)
+    free_thread(info->thread); // its run() is over. Otherwise the stack and the GC roots of every thread ever started stay
   free(info);
 }
 
@@ -258,7 +260,10 @@ scheduler_status_t rr_scheduler_step(rr_scheduler *scheduler) {
     }
 
     free(call->call.args.args); // free the copied arguments
-    unshift(scheduler, impl, info);
+    bool started_by_java = thread->started_by_java;
+    unshift(scheduler, impl, info); // frees the thread if it was
+    if (started_by_java)
+      free_execution_record(rec); // Thread.start does not keep it
   } else {
     info->wakeup_info = (void *)fut.wakeup;
   }
@@ -276,6 +281,9 @@ static thread_info *get_or_create_thread_info(impl *impl, vm_thread *thread) {
 
   thread_info *info = calloc(1, sizeof(thread_info));
   info->thread = thread;
+  // free_thread_info cleared it if the thread ran out of calls before (the main thread does between the calls that set
+  // the -D properties and main): unpark finds the thread by it, so without it a parked main thread never wakes
+  thread->thread_obj->eetop = (s64)(uintptr_t)thread;
   arrput(impl->round_robin, info);
   return info;
 }

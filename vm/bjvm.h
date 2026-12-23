@@ -75,11 +75,16 @@ typedef union {
 // objects.
 typedef struct {
   obj_header *obj;
+  // Index of the next free handle of the thread while this one is free (HANDLE_NONE at the end), else HANDLE_IN_USE
+  s32 next_free;
 #if DCHECKS_ENABLED
   int line;
   const char *filename;
 #endif
 } handle;
+
+#define HANDLE_NONE (-1)
+#define HANDLE_IN_USE (-2)
 
 // Value set as viewed by native functions (rather than by the VM itself,
 // which deals in stack_value).
@@ -676,7 +681,11 @@ typedef struct vm_thread {
 
   bool js_jit_enabled;
 
-  bool unpark_permit; // set by unpark, queried by park
+  bool unpark_permit; // set by unpark, queried and used up by park
+
+  // Started by Thread.start: the scheduler frees it when its run() is over. The threads the host makes calls on
+  // (the main thread) take more calls after that
+  bool started_by_java;
 
   // Instance of java.lang.Thread
   struct native_Thread *thread_obj;
@@ -690,10 +699,13 @@ typedef struct vm_thread {
   obj_header *scoped_value_cache;
   object putative_system_cl;
 
-  // Array of handles, see handle (null entries are free for use)
-  // TODO make this a linked list to accommodate arbitrary # of handles
+  // Array of handles, see handle. Dropped handles form a list from free_handle, and handles at and after handles_end
+  // have never been used, so taking one costs the same however many are held
+  // TODO make this a list of chunks to accommodate arbitrary # of handles
   handle *handles;
   int handles_capacity;
+  int handles_end;
+  s32 free_handle;
   // Handle for null
   handle null_handle;
 
