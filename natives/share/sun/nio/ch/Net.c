@@ -20,6 +20,9 @@ DECLARE_NATIVE("sun/nio/ch", Net, canUseIPv6OptionsWithIPv4LocalAddress0, "()Z")
 
 DECLARE_NATIVE("sun/nio/ch", Net, initIDs, "()V") { return value_null(); }
 
+// Only macOS needs this (a close there may drop data still being sent)
+DECLARE_NATIVE("sun/nio/ch", Net, shouldShutdownWriteBeforeClose0, "()Z") { return (stack_value){.i = 0}; }
+
 // poll event bits, matching poll.h which Net.poll callers compare against
 DECLARE_NATIVE("sun/nio/ch", Net, pollinValue, "()S") { return (stack_value){.i = 1}; }
 DECLARE_NATIVE("sun/nio/ch", Net, polloutValue, "()S") { return (stack_value){.i = 4}; }
