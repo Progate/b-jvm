@@ -178,9 +178,7 @@ DECLARE_NATIVE("java/lang", StackStreamFactory$AbstractStackWalker, callStackWal
     return value_null();
   }
   // doStackWalk が anchor==0/-1 を「無効なストリーム」とみなすので、スナップショットを
-  // 使い切っていても 0 以外の値を渡す必要がある。使い切り時に Java 側が追加の
-  // fetchStackFrames を呼ばない場合はスナップショットがリークする（1ウォークあたり
-  // 数十〜数百バイト程度なので許容とする）
+  // 使い切っていても 0 以外の値を渡す必要がある
   s64 anchor = (s64)(uintptr_t)snap;
 
   // AbstractStackWalker::doStackWalk(anchor, skipFrames, numFrames, bufStartIndex, bufEndIndex)
@@ -188,11 +186,15 @@ DECLARE_NATIVE("java/lang", StackStreamFactory$AbstractStackWalker, callStackWal
   cp_method *do_stack_walk =
       method_lookup(obj->obj->descriptor, STR("doStackWalk"), STR("(JIIII)Ljava/lang/Object;"), true, false);
   DCHECK(do_stack_walk);
-  return call_interpreter_synchronous(
+  stack_value result = call_interpreter_synchronous(
       thread, do_stack_walk,
       (stack_value[]){
           {.obj = obj->obj}, {.l = anchor}, {.i = skip}, {.i = count}, {.i = start_index}, {.i = start_index + count},
       });
+  // 使い切ったあとも Java は続きを取りに来るので（fetchStackFrames が 0 を返して終わりを知る）、途中では解放できない。
+  // 呼び出し元の walk() は例外で抜けるときも anchor を捨てるので、ここで 1 度だけ解放する
+  free(snap);
+  return result;
 }
 
 DECLARE_NATIVE("java/lang", StackStreamFactory$AbstractStackWalker, fetchStackFrames,
@@ -210,9 +212,6 @@ DECLARE_NATIVE("java/lang", StackStreamFactory$AbstractStackWalker, fetchStackFr
   DCHECK(element_class);
   int count = fill_batch(thread, snap, mode, buffer_size, start_index, frames_array->obj, element_class,
                          mode & CLASS_INFO_ONLY, nullptr);
-  if (count < 0 || snap->pos >= snap->n) {
-    free(snap);
-  }
   return (stack_value){.i = count < 0 ? 0 : count};
 }
 

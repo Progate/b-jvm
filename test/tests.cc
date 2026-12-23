@@ -908,6 +908,12 @@ TEST_CASE("Deep recursion in GC") {
   REQUIRE(result.stdout_ == "Out of memory!\n");
 }
 
+// Deep enough that StackWalker fetches more than one batch, read to the end, stopped early, and left by an exception
+TEST_CASE("StackWalker on a deep stack") {
+  auto result = run_test_case("test_files/deep_stack_walk/", true, "DeepStackWalk");
+  REQUIRE(result.stdout_ == "13000\n[middle, middle]\nwalked fail\n");
+}
+
 #ifndef EMSCRIPTEN
 TEST_CASE("Writing to a socket closed by the peer") {
   auto result = run_test_case("test_files/broken_pipe/", true, "BrokenPipe");
