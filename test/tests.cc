@@ -908,6 +908,13 @@ TEST_CASE("Deep recursion in GC") {
   REQUIRE(result.stdout_ == "Out of memory!\n");
 }
 
+#ifndef EMSCRIPTEN
+TEST_CASE("Writing to a socket closed by the peer") {
+  auto result = run_test_case("test_files/broken_pipe/", true, "BrokenPipe");
+  REQUIRE(result.stdout_ == "java.net.SocketException\nstill running\n");
+}
+#endif
+
 TEST_CASE("Weak references") {
   auto result = run_test_case("test_files/weak_references", true, "WeakReferences");
   REQUIRE(result.stdout_ == R"(Egg
