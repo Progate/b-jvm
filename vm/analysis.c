@@ -989,6 +989,8 @@ int analyze_method_code(cp_method *method, heap_string *error) {
   if (!code || method->code_analysis) { // no code, or already analyzed
     return 0;
   }
+  if (!code->code && decode_method_code(method, error))
+    return -1;
   struct method_analysis_ctx ctx = {code};
 
   // Swizzle local entries so that the first n arguments correspond to the first n locals (i.e., we should remap all

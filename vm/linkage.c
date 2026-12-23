@@ -124,6 +124,21 @@ void create_template_interpreter_frame(cp_method *method) {
   memcpy(method->template_frame, &frame, sizeof(frame));
 }
 
+int prepare_method_code(vm_thread *thread, cp_method *method) {
+  attribute_code *code = method->code;
+  heap_string error_str = {}; // some of the checks fail without a message
+  if (analyze_method_code(method, &error_str) != 0) {
+    free_code_analysis(method->code_analysis); // the next call must fail the same way
+    method->code_analysis = nullptr;
+    raise_verify_error(thread, hslc(error_str));
+    free_heap_str(error_str);
+    return -1;
+  }
+  create_template_interpreter_frame(method);
+  code->frame_size = sizeof(stack_frame) + code->max_stack * sizeof(stack_value);
+  return 0;
+}
+
 // Link the class.
 int link_class(vm_thread *thread, classdesc *cd) {
   if (cd->state != CD_STATE_LOADED) {
@@ -167,21 +182,12 @@ int link_class(vm_thread *thread, classdesc *cd) {
   }
   setup_super_hierarchy(cd);
   cd->state = CD_STATE_LINKED;
-  // Analyze/rewrite all methods
+  // Most methods of a loaded class are never called, so analyze each one on its first call. The frame size makes that
+  // call take the path of a stack overflow (see push_plain_frame), which costs the other calls nothing
   for (int method_i = 0; method_i < cd->methods_count; ++method_i) {
     cp_method *method = cd->methods + method_i;
-    if (method->code) {
-      heap_string error_str;
-      int result = analyze_method_code(method, &error_str);
-      if (result != 0) {
-        cd->state = CD_STATE_LINKAGE_ERROR;
-        raise_verify_error(thread, hslc(error_str));
-        cd->linkage_error = thread->current_exception;
-        free_heap_str(error_str);
-        return -1;
-      }
-      create_template_interpreter_frame(method);
-    }
+    if (method->code && !method->code_analysis)
+      method->code->frame_size = FRAME_SIZE_NOT_ANALYZED;
   }
 
   // Padding for VM fields (e.g., internal fields used for Reflection)

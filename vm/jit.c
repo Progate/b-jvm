@@ -1583,7 +1583,7 @@ static void emit_invoke(jctx *c, int pc) {
     return emit_invoke_helper(c, pc);
   }
 
-  bool getter = target && target->call_intrinsic == CALL_INTRINSIC_GETTER && has_receiver &&
+  bool getter = target && target->call_intrinsic == CALL_INTRINSIC_GETTER && has_receiver && target->code->code &&
                 target->code->code[1].kind >= insn_getfield_B && target->code->code[1].kind <= insn_getfield_L;
   bool null_check = target && target->call_intrinsic == CALL_INTRINSIC_CHECK_NOT_NULL;
   if (target && target->call_intrinsic && !getter && !null_check)

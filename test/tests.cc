@@ -120,30 +120,66 @@ TEST_CASE("SignaturePolymorphic methods found") {
   // TODO
 }
 
-TEST_CASE("Code attributes keep their instructions when the next method reuses the decode buffer") {
+TEST_CASE("Code attributes are decoded on request") {
   auto file = ReadFile("test_files/advanced_lambda/Main.class").value();
   classdesc cls{};
   REQUIRE(parse_classfile(file.data(), file.size(), &cls, nullptr) == PARSE_SUCCESS);
-  // A short constructor, a longer main and several smaller lambda bodies exercise growth and reuse.
+  // A short constructor, a longer main and several smaller lambda bodies
   REQUIRE(cls.methods_count > 2);
   auto *ctor = cls.methods[0].code;
   REQUIRE(ctor != nullptr);
+  REQUIRE(ctor->code == nullptr);
+  for (int i = 0; i < cls.methods_count; ++i) {
+    heap_string error;
+    REQUIRE(decode_method_code(&cls.methods[i], &error) == 0);
+  }
   REQUIRE(ctor->max_formal_pc == 5);
   REQUIRE(ctor->insn_count == 3);
   REQUIRE(ctor->code[0].original_pc == 0);
   REQUIRE(ctor->code[1].original_pc == 1);
   REQUIRE(ctor->code[2].original_pc == 4);
-  for (int i = 0; i < cls.indy_insns_count; ++i)
-    REQUIRE(cls.indy_insns[i]->kind == insn_invokedynamic);
-  REQUIRE(cls.indy_insns_count > 0);
+  REQUIRE(cls.indy_insns != nullptr); // the CallSites of these are GC roots
+  REQUIRE(cls.indy_insns[0]->kind == insn_invokedynamic);
   free_classfile(cls);
 }
 
-TEST_CASE("Malformed classfiles release the decode buffer on a late format error") {
+TEST_CASE("Malformed classfiles are rejected on a late format error") {
   auto file = ReadFile("test_files/advanced_lambda/Main.class").value();
-  file.pop_back(); // truncate a class attribute after all methods have been decoded
+  file.pop_back(); // truncate a class attribute after all methods have been parsed
   classdesc cls{};
   REQUIRE(parse_classfile(file.data(), file.size(), &cls, nullptr) == PARSE_ERR);
+}
+
+TEST_CASE("Methods are decoded and analyzed on their first call") {
+  auto vm = CreateTestVM();
+  auto thr = create_main_thread(vm.get(), default_thread_options());
+  auto cd = bootstrap_lookup_class(thr, STR("java/lang/StrictMath"));
+  REQUIRE(cd);
+  initialize_class_t init = {.args = {thr, cd}};
+  REQUIRE(initialize_class(&init).status == FUTURE_READY);
+
+  auto mod = method_lookup(cd, STR("floorMod"), STR("(II)I"), false, false);
+  auto div = method_lookup(cd, STR("floorDiv"), STR("(II)I"), false, false);
+  REQUIRE(mod);
+  REQUIRE(div);
+  CHECK(mod->code->code == nullptr);
+
+  stack_value args[] = {{.i = -7}, {.i = 3}};
+  CHECK(call_interpreter_synchronous(thr, mod, args).i == 2);
+  CHECK(mod->code->code != nullptr);
+  CHECK(mod->code_analysis != nullptr);
+  CHECK(div->code->code == nullptr); // only the method that was called
+
+  // An invalid opcode is found by the call, every time
+  const_cast<u8 *>(div->code->raw)[4] = 0xcb;
+  for (int i = 0; i < 2; ++i) {
+    call_interpreter_synchronous(thr, div, args);
+    REQUIRE(thr->current_exception);
+    CHECK(to_string_view(thr->current_exception->descriptor->name) == "java/lang/VerifyError");
+    thr->current_exception = nullptr;
+  }
+
+  free_thread(thr);
 }
 
 TEST_CASE("Interning") {
