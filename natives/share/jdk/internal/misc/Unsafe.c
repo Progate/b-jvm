@@ -219,6 +219,13 @@ DECLARE_ASYNC_NATIVE("jdk/internal/misc", Unsafe, park, "(ZJ)V", locals(rr_wakeu
   DEBUG_PEDANTIC_YIELD(self->wakeup_info);
 
   DCHECK(argc == 2);
+  // A permit is good for one park, whether it came before the park or ends it (below). If it stayed set, every later
+  // park of the thread would return at once, and its wait loop would spin for as long as it waits
+  if (thread->unpark_permit) {
+    thread->unpark_permit = false;
+    ASYNC_RETURN_VOID();
+  }
+
   bool isAbsolute = args[0].i;
   s64 time = args[1].l; // elapsed nanos if !absolute, else epoch millis deadline
 
@@ -243,6 +250,7 @@ DECLARE_ASYNC_NATIVE("jdk/internal/misc", Unsafe, park, "(ZJ)V", locals(rr_wakeu
   self->wakeup_info.kind = RR_THREAD_PARK;
   self->wakeup_info.wakeup_us = deadline_us;
   ASYNC_YIELD((void *)&self->wakeup_info);
+  thread->unpark_permit = false;
 
   DEBUG_PEDANTIC_YIELD(self->wakeup_info);
 

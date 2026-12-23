@@ -281,6 +281,9 @@ static thread_info *get_or_create_thread_info(impl *impl, vm_thread *thread) {
 
   thread_info *info = calloc(1, sizeof(thread_info));
   info->thread = thread;
+  // free_thread_info cleared it if the thread ran out of calls before (the main thread does between the calls that set
+  // the -D properties and main): unpark finds the thread by it, so without it a parked main thread never wakes
+  thread->thread_obj->eetop = (s64)(uintptr_t)thread;
   arrput(impl->round_robin, info);
   return info;
 }
