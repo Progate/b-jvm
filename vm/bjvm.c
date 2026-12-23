@@ -2391,6 +2391,25 @@ struct native_ConstantPool *get_constant_pool_mirror(vm_thread *thread, classdes
 }
 
 // NOLINTNEXTLINE(misc-no-recursion)
+// What Class.getModifiers() returns. A member class has the flags it was declared with (static, private...) only in its
+// own InnerClasses entry
+static u16 class_modifiers(const classdesc *cd) {
+  const u16 ACC_SUPER = 0x0020; // not a modifier: Modifier.toString would call the class synchronized
+  // An array is as accessible as its elements
+  if (cd->one_fewer_dim)
+    return (class_modifiers(cd->one_fewer_dim) & (ACCESS_PUBLIC | ACCESS_PRIVATE | ACCESS_PROTECTED)) | ACCESS_FINAL |
+           ACCESS_ABSTRACT;
+  u16 flags = cd->access_flags;
+  const attribute_inner_classes *inner = cd->inner_classes;
+  for (int i = 0; inner && i < inner->count; ++i) {
+    if (utf8_equals_utf8(inner->classes[i]->name, cd->name)) {
+      flags = inner->access_flags[i];
+      break;
+    }
+  }
+  return flags & ~ACC_SUPER;
+}
+
 struct native_Class *get_class_mirror(vm_thread *thread, classdesc *cd) {
   if (!cd)
     return nullptr;
@@ -2421,7 +2440,7 @@ struct native_Class *get_class_mirror(vm_thread *thread, classdesc *cd) {
     // JDK 25 では Class.isPrimitive/isInterface などが native ではなくフィールド読み出しに
     // 変わった。HotSpot の java_lang_Class::create_mirror 相当として、VM 側で書き込む。
     class_mirror->primitive = cd->kind == CD_KIND_PRIMITIVE;
-    class_mirror->modifiers = cd->access_flags & 0xffff;
+    class_mirror->modifiers = class_modifiers(cd);
     // アプリクラスパス由来のクラスは bjvm.SystemClassLoader の mirror を入れる。
     // JDK では Class.classLoader フィールド経由で getClassLoader() が返るため
     //（bootstrap クラスは null のまま）

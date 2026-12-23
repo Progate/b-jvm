@@ -523,6 +523,7 @@ typedef enum {
   ATTRIBUTE_KIND_PERMITTED_SUBCLASSES,
   ATTRIBUTE_KIND_NEST_MEMBERS,
   ATTRIBUTE_KIND_RECORD,
+  ATTRIBUTE_KIND_EXCEPTIONS,
 } attribute_kind;
 
 typedef struct method_descriptor {
@@ -715,6 +716,7 @@ typedef struct {
   cp_class_info **classes;
   slice *names; // inner name of each entry (empty slice for anonymous), parallel to classes
   cp_class_info **outers; // outer class of each entry (nullptr for local/anonymous), parallel to classes
+  u16 *access_flags;      // as declared in the source (static, private...), parallel to classes
 } attribute_inner_classes;
 
 // We leave the attribute unparsed until analysis time (which is technically incorrect I think, but whatever)
@@ -765,6 +767,7 @@ typedef struct attribute {
     attribute_inner_classes inner_classes;
     attribute_permitted_subclasses permitted_subclasses;
     attribute_permitted_subclasses nest_members; // same shape: a list of classes
+    attribute_permitted_subclasses exceptions;   // same shape: the classes in a method's throws clause
     attribute_record record;
     cp_class_info *nest_host;
   };

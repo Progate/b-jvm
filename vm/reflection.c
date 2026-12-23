@@ -63,6 +63,27 @@ oom:
   ASYNC_END_VOID()
 }
 
+// The Class[] of the method's throws clause, or nullptr with an exception pending
+static object make_exception_types(vm_thread *thread, const cp_method *method) {
+  const attribute_permitted_subclasses *exceptions = nullptr;
+  for (int i = 0; i < method->attributes_count; ++i)
+    if (method->attributes[i].kind == ATTRIBUTE_KIND_EXCEPTIONS)
+      exceptions = &method->attributes[i].exceptions;
+  int count = exceptions ? exceptions->entries_count : 0;
+  handle *array = make_handle(thread, CreateObjectArray1D(thread, cached_classes(thread->vm)->klass, count));
+  for (int i = 0; array->obj && i < count; ++i) {
+    if (resolve_class_impl(thread, exceptions->entries[i], method->my_class->classloader)) {
+      drop_handle(thread, array);
+      return nullptr;
+    }
+    object mirror = (void *)get_class_mirror(thread, exceptions->entries[i]->classdesc);
+    ReferenceArrayStore(array->obj, i, mirror);
+  }
+  object result = array->obj;
+  drop_handle(thread, array);
+  return result;
+}
+
 DEFINE_ASYNC(reflect_initialize_constructor) {
 #define method (self->args.method)
 #define thread (self->args.thread)
@@ -82,12 +103,28 @@ DEFINE_ASYNC(reflect_initialize_constructor) {
   object parameterTypes =
       CreateObjectArray1D(thread, cached_classes(thread->vm)->klass, method->descriptor->args_count);
   C->parameterTypes = parameterTypes;
-  object exceptionTypes = CreateObjectArray1D(thread, cached_classes(thread->vm)->klass, 0);
-  C->exceptionTypes = exceptionTypes;
   C->slot = (s32)method->my_index;
-  // TODO parse these ^^
 
-  for (int i = 0; i < method->descriptor->args_count; ++i) {
+  for (int i = 0; i < method->attributes_count; ++i) {
+    const attribute *attr = method->attributes + i;
+    if (attr->kind == ATTRIBUTE_KIND_RUNTIME_VISIBLE_ANNOTATIONS) {
+      object value = CreateByteArray(thread, attr->annotations.data, attr->annotations.length);
+      C->annotations = value;
+    } else if (attr->kind == ATTRIBUTE_KIND_RUNTIME_VISIBLE_PARAMETER_ANNOTATIONS) {
+      object value = CreateByteArray(thread, attr->parameter_annotations.data, attr->parameter_annotations.length);
+      C->parameterAnnotations = value;
+    } else if (attr->kind == ATTRIBUTE_KIND_SIGNATURE) {
+      object value = MakeJStringFromModifiedUTF8(thread, attr->signature.utf8, true);
+      C->signature = value;
+    }
+  }
+
+  if (!thread->current_exception) {
+    object exceptionTypes = make_exception_types(thread, method);
+    C->exceptionTypes = exceptionTypes;
+  }
+
+  for (int i = 0; !thread->current_exception && i < method->descriptor->args_count; ++i) {
     slice desc = method->descriptor->args[i].unparsed;
     AWAIT(load_class_of_field_descriptor, thread, method->my_class->classloader, desc);
     if (thread->current_exception)
@@ -179,10 +216,11 @@ DEFINE_ASYNC(reflect_initialize_method) {
   if (!mirror)
     goto oom;
   M->returnType = mirror;
-  object exceptionTypes = CreateObjectArray1D(thread, cached_classes(thread->vm)->klass, 0);
+  object exceptionTypes = make_exception_types(thread, method);
+  if (!exceptionTypes)
+    goto oom;
   M->exceptionTypes = exceptionTypes;
   M->slot = (s32)method->my_index;
-  // TODO parse these ^^
 
   method->reflection_method = (void *)M;
 
