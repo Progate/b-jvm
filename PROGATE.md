@@ -435,6 +435,41 @@ JS のホストから呼ぶ口（`bjvm_jit.install`）が無くなったので�
 - `vm/analysis.c` … JDK のクラスを解析するテストで見つかった、到達しない基本ブロックの辺の解放を修正。
   辺の配列は `stb_ds` で確保しているので、ほかのブロックと同様に `arrfree` で解放する。
 
+## Spring Boot で業務アプリを書くための穴埋め（2026-12 追加分）
+
+Spring Boot 4.2（webmvc・Thymeleaf・Validation・Security・Data JPA・Flyway）のアプリを書いて動かし、同じ JVM の中で
+クラスを読み直して起動し直すところまで確かめて見つかったもの。いずれも実 JDK（HotSpot）との差:
+
+- `natives/share/sun/misc/VM.c` … `getNanoTimeAdjustment` が常に 0 を返し、`Instant.now()`・`LocalDateTime.now()`・
+  ログの時刻が、起動の 1024 秒前で止まっていた（`java.time.Clock` が起動時に決めた秒にこの値を足す）。
+  `latestUserDefinedLoader0`（`ObjectInputStream` がクラスを探すローダー）も足した
+- `vm/classfile.c`・`vm/reflection.c`・`natives/share/java/lang/Class.c` … `Record` 属性を読み、`isRecord0` と
+  `getRecordComponents0` を答える。アクセスフラグに record の印は無いので、すべての record が「record でない」になり、
+  Jackson が `{}` を書いていた
+- `vm/classfile.c`・`vm/bjvm.c` … メンバクラスの `Class.getModifiers()` を InnerClasses の自分の項のフラグから作る
+  （`static`・`private`・`protected` はクラス自身のフラグには無い）。Jackson は `static` でない入れ子のクラスを作れない
+- `vm/reflection.c` … `Constructor` の総称型・注釈・引数の注釈と、`Exceptions` 属性から作る `getExceptionTypes()`。
+  後者が空だと、宣言した検査例外までプロキシが `UndeclaredThrowableException` に包む
+- `natives/share/java/lang/Class.c` … 対象のクラスの定数プールにある名前は、**そのクラスのローダー**で解決する。
+  `resolve_class` は走っているフレーム（ここでは `java.lang.Class`＝bootstrap）のローダーを使うので、自作のローダーで
+  読んだクラスの外側のクラスが見つからず、失敗が項に残り、`CHECK` で VM が落ちていた（spring-boot-devtools と同じく、
+  アプリのクラスを新しいローダーで読み直すと踏む）
+- `natives/share/sun/nio/ch/UnixDispatcher.c` … `preClose0`。待っている accept / read のある fd を、相手の閉じた
+  ソケットで差し替える（JDK と同じ）。以前は何もせず、待ちが終わらないので、ポートがプロセスの終わりまで空かなかった
+- `vm/interpreter2.c` … invokevirtual / invokespecial / invokeinterface の解決を、invokestatic と同じく中断できる形にした。
+  解決はクラスを初期化するので、持ち時間（30ms）を超えるか、ほかのスレッドの初期化を待つと
+  `CHECK(fut.status == FUTURE_READY)` で落ちていた（Hibernate の起動、HikariCP のプール）
+- `vm/exceptions.c` … 起動時に読んでいない例外（`SocketException` など）をネイティブが初めて投げるとき、`abort` せずに
+  そこで初期化する
+- `natives/share/sun/nio/ch/bjvm_net.h` … ソケットの失敗を JDK と同じ例外にする（ポートが使用中なら `BindException`、
+  断られたら `ConnectException`）。Spring Boot は前者だけを「Port 8080 was already in use」と説明する
+- `natives/share/java/lang/ProcessEnvironment.c` … `System.getenv`。ランチャーが VM に渡す `BOOT_CLASSPATH` は除く
+- `natives/share/jdk/internal/util/SystemProps.c` … `java.vm.name`（`b-jvm`）・`java.vm.version`・`java.vm.info`。
+  Objenesis は null を確かめずに読むので、引数のあるコンストラクターを持つクラスのプロキシを作れなかった
+- `natives/share/java/io/ObjectStreamClass.c` … `hasStaticInitializer`（既定の serialVersionUID の材料）
+
+テストは Progate/packages の `packages/browser-java/src/e2e.test.ts` にある（本物の JDK 25 のクラスで走らせる）。
+
 ## upstream に追従するとき
 
 上記の変更はいずれも既存コードへの小さな条件分岐で、`vm/interpreter2.c` 以外は独立している。
