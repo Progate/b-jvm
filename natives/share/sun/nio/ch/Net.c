@@ -20,6 +20,9 @@ DECLARE_NATIVE("sun/nio/ch", Net, canUseIPv6OptionsWithIPv4LocalAddress0, "()Z")
 
 DECLARE_NATIVE("sun/nio/ch", Net, initIDs, "()V") { return value_null(); }
 
+// Only macOS needs this (a close there may drop data still being sent)
+DECLARE_NATIVE("sun/nio/ch", Net, shouldShutdownWriteBeforeClose0, "()Z") { return (stack_value){.i = 0}; }
+
 // poll event bits, matching poll.h which Net.poll callers compare against
 DECLARE_NATIVE("sun/nio/ch", Net, pollinValue, "()S") { return (stack_value){.i = 1}; }
 DECLARE_NATIVE("sun/nio/ch", Net, polloutValue, "()S") { return (stack_value){.i = 4}; }
@@ -38,7 +41,7 @@ DECLARE_NATIVE("sun/nio/ch", Net, socket0, "(ZZZZ)I") {
   // (→ bjvm_fd_set_nonblock).
   int fd = socket(AF_INET, (args[1].i ? SOCK_STREAM : SOCK_DGRAM) | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   if (fd < 0) {
-    bjvm_throw_sock(thread, errno, "socket");
+    bjvm_throw_sock(thread, errno);
     return value_null();
   }
   return (stack_value){.i = fd};
@@ -49,14 +52,14 @@ DECLARE_NATIVE("sun/nio/ch", Net, bind0, "(Ljava/io/FileDescriptor;ZZLjava/net/I
   u32 addr = bjvm_inet_addr_int(args[3].handle->obj);
   int e = bjvm_bind4(fd, addr, (u32)args[4].i);
   if (e)
-    bjvm_throw_io(thread, e, "bind");
+    bjvm_throw_sock(thread, e);
   return value_null();
 }
 
 DECLARE_NATIVE("sun/nio/ch", Net, listen, "(Ljava/io/FileDescriptor;I)V") {
   s32 fd = bjvm_fd_val(args[0].handle->obj);
   if (listen(fd, args[1].i) < 0)
-    bjvm_throw_io(thread, errno, "listen");
+    bjvm_throw_sock(thread, errno);
   return value_null();
 }
 
@@ -73,7 +76,7 @@ DECLARE_ASYNC_NATIVE("sun/nio/ch", Net, connect0, "(ZLjava/io/FileDescriptor;Lja
     e = (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == 0) ? soerr : errno;
   }
   if (e) {
-    bjvm_throw_sock(thread, e, "connect");
+    bjvm_throw_sock(thread, e);
     ASYNC_RETURN(value_null());
   }
   ASYNC_END((stack_value){.i = 1});

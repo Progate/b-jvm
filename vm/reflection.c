@@ -5,6 +5,7 @@
 #include "objects.h"
 
 #include <cached_classdescs.h>
+#include <linkage.h>
 #include <reflection.h>
 
 DEFINE_ASYNC(reflect_initialize_field) {
@@ -62,6 +63,27 @@ oom:
   ASYNC_END_VOID()
 }
 
+// The Class[] of the method's throws clause, or nullptr with an exception pending
+static object make_exception_types(vm_thread *thread, const cp_method *method) {
+  const attribute_permitted_subclasses *exceptions = nullptr;
+  for (int i = 0; i < method->attributes_count; ++i)
+    if (method->attributes[i].kind == ATTRIBUTE_KIND_EXCEPTIONS)
+      exceptions = &method->attributes[i].exceptions;
+  int count = exceptions ? exceptions->entries_count : 0;
+  handle *array = make_handle(thread, CreateObjectArray1D(thread, cached_classes(thread->vm)->klass, count));
+  for (int i = 0; array->obj && i < count; ++i) {
+    if (resolve_class_impl(thread, exceptions->entries[i], method->my_class->classloader)) {
+      drop_handle(thread, array);
+      return nullptr;
+    }
+    object mirror = (void *)get_class_mirror(thread, exceptions->entries[i]->classdesc);
+    ReferenceArrayStore(array->obj, i, mirror);
+  }
+  object result = array->obj;
+  drop_handle(thread, array);
+  return result;
+}
+
 DEFINE_ASYNC(reflect_initialize_constructor) {
 #define method (self->args.method)
 #define thread (self->args.thread)
@@ -81,12 +103,28 @@ DEFINE_ASYNC(reflect_initialize_constructor) {
   object parameterTypes =
       CreateObjectArray1D(thread, cached_classes(thread->vm)->klass, method->descriptor->args_count);
   C->parameterTypes = parameterTypes;
-  object exceptionTypes = CreateObjectArray1D(thread, cached_classes(thread->vm)->klass, 0);
-  C->exceptionTypes = exceptionTypes;
   C->slot = (s32)method->my_index;
-  // TODO parse these ^^
 
-  for (int i = 0; i < method->descriptor->args_count; ++i) {
+  for (int i = 0; i < method->attributes_count; ++i) {
+    const attribute *attr = method->attributes + i;
+    if (attr->kind == ATTRIBUTE_KIND_RUNTIME_VISIBLE_ANNOTATIONS) {
+      object value = CreateByteArray(thread, attr->annotations.data, attr->annotations.length);
+      C->annotations = value;
+    } else if (attr->kind == ATTRIBUTE_KIND_RUNTIME_VISIBLE_PARAMETER_ANNOTATIONS) {
+      object value = CreateByteArray(thread, attr->parameter_annotations.data, attr->parameter_annotations.length);
+      C->parameterAnnotations = value;
+    } else if (attr->kind == ATTRIBUTE_KIND_SIGNATURE) {
+      object value = MakeJStringFromModifiedUTF8(thread, attr->signature.utf8, true);
+      C->signature = value;
+    }
+  }
+
+  if (!thread->current_exception) {
+    object exceptionTypes = make_exception_types(thread, method);
+    C->exceptionTypes = exceptionTypes;
+  }
+
+  for (int i = 0; !thread->current_exception && i < method->descriptor->args_count; ++i) {
     slice desc = method->descriptor->args[i].unparsed;
     AWAIT(load_class_of_field_descriptor, thread, method->my_class->classloader, desc);
     if (thread->current_exception)
@@ -178,10 +216,11 @@ DEFINE_ASYNC(reflect_initialize_method) {
   if (!mirror)
     goto oom;
   M->returnType = mirror;
-  object exceptionTypes = CreateObjectArray1D(thread, cached_classes(thread->vm)->klass, 0);
+  object exceptionTypes = make_exception_types(thread, method);
+  if (!exceptionTypes)
+    goto oom;
   M->exceptionTypes = exceptionTypes;
   M->slot = (s32)method->my_index;
-  // TODO parse these ^^
 
   method->reflection_method = (void *)M;
 
@@ -193,6 +232,79 @@ oom: // OOM while creating the Method
 #undef method
 #undef cd
   ASYNC_END_VOID()
+}
+
+DEFINE_ASYNC(reflect_create_record_component) {
+#define thread (self->args.thread)
+#define cd (self->args.cd)
+#define component (self->args.component)
+#define RC (self->result->obj)
+
+  classdesc *RecordComponent = bootstrap_lookup_class(thread, STR("java/lang/reflect/RecordComponent"));
+  if (!RecordComponent || link_class(thread, RecordComponent))
+    ASYNC_RETURN(nullptr);
+  self->result = make_handle(thread, new_object(thread, RecordComponent));
+  if (!RC)
+    goto fail;
+
+  StoreFieldObject(RC, "java/lang/Class", "clazz", (void *)get_class_mirror(thread, cd));
+  object value = MakeJStringFromModifiedUTF8(thread, component->name, true);
+  if (!value)
+    goto fail;
+  StoreFieldObject(RC, "java/lang/String", "name", value);
+
+  AWAIT(load_class_of_field_descriptor, thread, cd->classloader, component->descriptor);
+  if (thread->current_exception)
+    goto fail;
+  value = (void *)get_class_mirror(thread, get_async_result(load_class_of_field_descriptor));
+  StoreFieldObject(RC, "java/lang/Class", "type", value);
+
+  // The accessor is the method of the component's name that takes nothing and returns the component's type
+  INIT_STACK_STRING(accessor_descriptor, MAX_CF_NAME_LENGTH + 4);
+  accessor_descriptor = bprintf(accessor_descriptor, "()%.*s", fmt_slice(component->descriptor));
+  self->accessor = method_lookup(cd, component->name, accessor_descriptor, false, false);
+  if (self->accessor) {
+    if (!self->accessor->reflection_method) {
+      AWAIT(reflect_initialize_method, thread, cd, self->accessor);
+      if (thread->current_exception)
+        goto fail;
+    }
+    StoreFieldObject(RC, "java/lang/reflect/Method", "accessor", (void *)self->accessor->reflection_method);
+  }
+
+  for (int i = 0; i < component->attributes_count; ++i) {
+    const attribute *attr = component->attributes + i;
+    if (attr->kind == ATTRIBUTE_KIND_SIGNATURE) {
+      value = MakeJStringFromModifiedUTF8(thread, attr->signature.utf8, true);
+      if (value)
+        StoreFieldObject(RC, "java/lang/String", "signature", value);
+    } else if (attr->kind == ATTRIBUTE_KIND_RUNTIME_VISIBLE_ANNOTATIONS) {
+      value = CreateByteArray(thread, attr->annotations.data, attr->annotations.length);
+      if (value)
+        __obj_store_field(RC, STR("annotations"), (stack_value){.obj = value}, STR("[B"));
+    } else if (attr->kind == ATTRIBUTE_KIND_RUNTIME_VISIBLE_TYPE_ANNOTATIONS) {
+      value = CreateByteArray(thread, attr->type_annotations.data, attr->type_annotations.length);
+      if (value)
+        __obj_store_field(RC, STR("typeAnnotations"), (stack_value){.obj = value}, STR("[B"));
+    } else {
+      continue;
+    }
+    if (!value)
+      goto fail;
+  }
+
+  value = RC;
+  drop_handle(thread, self->result);
+  ASYNC_RETURN(value);
+
+fail:
+  drop_handle(thread, self->result);
+
+#undef RC
+#undef thread
+#undef cd
+#undef component
+  ASYNC_END(nullptr);
 }
 
 static obj_header *get_method_parameters(vm_thread *thread, cp_method *method,

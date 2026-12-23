@@ -122,10 +122,33 @@ static inline int bjvm_fd_val(obj_header *fd_obj) {
   return fd_obj ? LoadFieldInt(fd_obj, "fd") : -1;
 }
 
-static void bjvm_throw_sock(vm_thread *thread, int errno_, const char *what) {
-  char msg[128];
-  snprintf(msg, sizeof msg, "%s: errno %d", what, (int)errno_);
-  raise_vm_exception(thread, STR("java/net/SocketException"), hslc((heap_string){.chars = msg, .len = (u32)strlen(msg)}));
+// Same classes and messages as the JDK's handleSocketError. Callers tell failures apart by them: Spring Boot reports a
+// port in use only for a BindException, and a refused connection must be a ConnectException
+static void bjvm_throw_sock(vm_thread *thread, int errno_) {
+  slice name;
+  switch (errno_) {
+  case EPROTO:
+    name = STR("java/net/ProtocolException");
+    break;
+  case ECONNREFUSED:
+  case ETIMEDOUT:
+  case ENOTCONN:
+    name = STR("java/net/ConnectException");
+    break;
+  case EHOSTUNREACH:
+    name = STR("java/net/NoRouteToHostException");
+    break;
+  case EADDRINUSE:
+  case EADDRNOTAVAIL:
+  case EACCES:
+    name = STR("java/net/BindException");
+    break;
+  default:
+    name = STR("java/net/SocketException");
+    break;
+  }
+  const char *message = strerror(errno_);
+  raise_vm_exception(thread, name, (slice){.chars = (char *)message, .len = (u32)strlen(message)});
 }
 
 static void bjvm_throw_io(vm_thread *thread, int errno_, const char *what) {

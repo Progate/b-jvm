@@ -309,6 +309,16 @@ DECLARE_ASYNC_VOID(reflect_initialize_method,
   invoked_methods(invoked_method(load_class_of_field_descriptor))
 )
 
+// Creates the java.lang.reflect.RecordComponent of `component`, or returns nullptr with an exception pending
+DECLARE_ASYNC(object, reflect_create_record_component,
+  locals(handle *result; cp_method *accessor;),
+  arguments(vm_thread *thread; classdesc *cd; const record_component_info *component; ),
+  invoked_methods(
+    invoked_method(load_class_of_field_descriptor)
+    invoked_method(reflect_initialize_method)
+  )
+)
+
 DECLARE_ASYNC(obj_header*, resolve_mh_vh,
   locals(),
   arguments(vm_thread *thread; cp_method_handle_info *info),

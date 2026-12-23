@@ -1317,6 +1317,7 @@ static void parse_inner_classes_attribute(cf_byteslice attr_reader, attribute *a
   cp_class_info **classes = attr->inner_classes.classes = arena_alloc(ctx->arena, count, sizeof(cp_class_info *));
   slice *names = attr->inner_classes.names = arena_alloc(ctx->arena, count, sizeof(slice));
   cp_class_info **outers = attr->inner_classes.outers = arena_alloc(ctx->arena, count, sizeof(cp_class_info *));
+  u16 *access_flags = attr->inner_classes.access_flags = arena_alloc(ctx->arena, count, sizeof(u16));
   for (int i = 0; i < count; ++i) {
     cp_class_info *inner =
         &checked_cp_entry(ctx->cp, reader_next_u16(&attr_reader, "inner class index"), CP_KIND_CLASS, "inner class")
@@ -1324,12 +1325,32 @@ static void parse_inner_classes_attribute(cf_byteslice attr_reader, attribute *a
     classes[i] = inner;
     u16 outer_index = reader_next_u16(&attr_reader, "outer class index");
     u16 inner_name_index = reader_next_u16(&attr_reader, "inner class name index");
-    u16 access_flags = reader_next_u16(&attr_reader, "inner class access flags");
+    access_flags[i] = reader_next_u16(&attr_reader, "inner class access flags");
     names[i] = inner_name_index ? checked_get_utf8(ctx->cp, inner_name_index, "inner class name") : null_str();
     outers[i] = outer_index
                     ? &checked_cp_entry(ctx->cp, outer_index, CP_KIND_CLASS, "outer class")->class_info
                     : nullptr;
-    (void)access_flags; // TODO are these useful?
+  }
+}
+
+// 4.7.30. The Record Attribute. Its presence is what makes a class a record (a record may have no components)
+// NOLINTNEXTLINE(misc-no-recursion)
+static void parse_record_attribute(cf_byteslice attr_reader, attribute *attr, classfile_parse_ctx *ctx) {
+  attr->kind = ATTRIBUTE_KIND_RECORD;
+  int count = attr->record.count = reader_next_u16(&attr_reader, "record components count");
+  record_component_info *components = attr->record.components =
+      arena_alloc(ctx->arena, count, sizeof(record_component_info));
+  for (int i = 0; i < count; ++i) {
+    record_component_info *component = components + i;
+    component->name =
+        checked_get_utf8(ctx->cp, reader_next_u16(&attr_reader, "record component name"), "record component name");
+    check_unqualified_name(component->name, false, "record component name");
+    component->descriptor = checked_get_utf8(ctx->cp, reader_next_u16(&attr_reader, "record component descriptor"),
+                                             "record component descriptor");
+    component->attributes_count = reader_next_u16(&attr_reader, "record component attributes count");
+    component->attributes = arena_alloc(ctx->arena, component->attributes_count, sizeof(attribute));
+    for (int j = 0; j < component->attributes_count; ++j)
+      parse_attribute(&attr_reader, ctx, component->attributes + j);
   }
 }
 
@@ -1390,6 +1411,17 @@ static void parse_attribute(cf_byteslice *reader, classfile_parse_ctx *ctx, attr
           &checked_cp_entry(ctx->cp, reader_next_u16(&attr_reader, "nest member index"), CP_KIND_CLASS, "nest member")
                ->class_info;
     }
+  } else if (utf8_equals(attr->name, "Exceptions")) {
+    attr->kind = ATTRIBUTE_KIND_EXCEPTIONS;
+    int count = attr->exceptions.entries_count = reader_next_u16(&attr_reader, "exceptions count");
+    cp_class_info **entries = attr->exceptions.entries = arena_alloc(ctx->arena, count, sizeof(cp_class_info *));
+    for (int i = 0; i < count; ++i) {
+      entries[i] =
+          &checked_cp_entry(ctx->cp, reader_next_u16(&attr_reader, "exception index"), CP_KIND_CLASS, "exception")
+               ->class_info;
+    }
+  } else if (utf8_equals(attr->name, "Record")) {
+    parse_record_attribute(attr_reader, attr, ctx);
   } else if (utf8_equals(attr->name, "SourceFile")) {
     attr->kind = ATTRIBUTE_KIND_SOURCE_FILE;
     attr->source_file.name =
