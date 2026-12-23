@@ -681,7 +681,11 @@ typedef struct vm_thread {
 
   bool js_jit_enabled;
 
-  bool unpark_permit; // set by unpark, queried by park
+  bool unpark_permit; // set by unpark, queried and used up by park
+
+  // Started by Thread.start: the scheduler frees it when its run() is over. The threads the host makes calls on
+  // (the main thread) take more calls after that
+  bool started_by_java;
 
   // Instance of java.lang.Thread
   struct native_Thread *thread_obj;

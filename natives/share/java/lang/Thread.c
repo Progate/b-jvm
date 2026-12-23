@@ -33,6 +33,7 @@ DECLARE_NATIVE("java/lang", Thread, start0, "()V") {
   cp_method *run = method_lookup(obj->obj->descriptor, STR("run"), STR("()V"), true, true);
   stack_value argz[1] = {{.obj = obj->obj}};
 
+  wrapped_thread->started_by_java = true;
   this_thread->eetop = (intptr_t)wrapped_thread;
   rr_scheduler_run(scheduler, (call_interpreter_t){{wrapped_thread, run, argz}});
 #undef this_thread
