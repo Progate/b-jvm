@@ -933,6 +933,11 @@ TEST_CASE("Writing to a socket closed by the peer") {
 }
 #endif
 
+TEST_CASE("Finding the roots of the classpath with an empty resource name") {
+  auto result = run_test_case("test_files/classpath_roots/", true, "ClasspathRoots");
+  REQUIRE(result.stdout_ == "file true\n");
+}
+
 TEST_CASE("Weak references") {
   auto result = run_test_case("test_files/weak_references", true, "WeakReferences");
   REQUIRE(result.stdout_ == R"(Egg

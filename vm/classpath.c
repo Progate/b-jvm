@@ -340,7 +340,7 @@ static heap_string concat_path(heap_string name, slice filename) {
 }
 
 static bool bad_filename(const slice filename) {
-  for (u32 i = 0; i < filename.len - 1; ++i) {
+  for (u32 i = 0; i + 1 < filename.len; ++i) { // the name is empty when the caller asks for the roots, getResources("")
     if (filename.chars[i] == '.' && filename.chars[i + 1] == '.') {
       return true;
     }
