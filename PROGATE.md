@@ -468,6 +468,26 @@ Spring Boot 4.2（webmvc・Thymeleaf・Validation・Security・Data JPA・Flyway
   Objenesis は null を確かめずに読むので、引数のあるコンストラクターを持つクラスのプロキシを作れなかった
 - `natives/share/java/io/ObjectStreamClass.c` … `hasStaticInitializer`（既定の serialVersionUID の材料）
 
+同じ JVM の中で 10 回以上起動し直して見つかったもの:
+
+- `vm/bjvm.c`・`vm/bjvm.h`・`vm/gc.c` … ハンドルを空きの一覧から取り、返す。以前は配列の先頭から空きを探していたので、
+  返されないハンドルが積もるほど、参照の引数を持つネイティブメソッドの呼び出しがすべて遅くなり、8192 個で VM が落ちていた
+- `natives/share/bjvm/SystemClassLoader.c`・`natives/share/java/lang/Class.c` … `findResources0` と
+  `getPermittedSubclasses0` が、作ったハンドルを返していなかった。前者はリソースを 1 つ探すたびに呼ばれ、Spring Boot は
+  1 回の起動で約 650 回探す。上と合わせて、全部入りのアプリの起動し直しが 25 秒から 9 回目には 68 秒まで延びていた
+- `vm/roundrobin_scheduler.c` … Java から起こしたスレッドを、`run()` が終わったら解放する。以前は 512KB のスタックごと残り、
+  GC の根としても残るので、その Thread から届くものがすべて残っていた
+- `vm/roundrobin_scheduler.c` … スレッドに呼び出しを載せるたびに `Thread.eetop` を入れ直す。main スレッドは `-D` の値を
+  入れる呼び出しが終わったところで `eetop` が消え、`-D` を付けた VM では `unpark` が main に届かず、待ちが終わらなかった
+- `natives/share/jdk/internal/misc/Unsafe.c` … `park` が許可を使い切る。残っていると、いちど起こされたスレッドは
+  二度と眠らず、待っているあいだ回り続ける
+- `natives/share/java/lang/Class.c` … `Class.forName` の配列の名前（`[Lapp.Item;`）は、要素のクラスを `loadClass` で読んで
+  配列を作る。以前は配列の名前のまま渡していたので、自作のローダーにしか見えないクラスの配列を `ObjectInputStream` で戻せなかった
+
+まだ残っている制約: 同期で終わる前提の経路（`invokedynamic` の解決・`getDeclaredMethods` など）から呼ばれた `loadClass` が
+眠るかロックを待つと、`CHECK(fut.status == FUTURE_READY)` で VM が落ちる。自作のローダーは `registerAsParallelCapable()` を
+呼び、`loadClass` の中で待たないようにする
+
 テストは Progate/packages の `packages/browser-java/src/e2e.test.ts` にある（本物の JDK 25 のクラスで走らせる）。
 
 ## upstream に追従するとき
