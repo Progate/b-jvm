@@ -122,7 +122,7 @@ DECLARE_NATIVE("jdk/internal/util", SystemProps_Raw, platformProperties, "()[Lja
 }
 
 DECLARE_NATIVE("jdk/internal/util", SystemProps_Raw, vmProperties, "()[Ljava/lang/String;") {
-  handle *props = make_string_array(thread, 6);
+  handle *props = make_string_array(thread, 12);
 
   SET_PROP(0, "java.home");
   INIT_STACK_STRING(java_home, 1024);
@@ -148,5 +148,16 @@ DECLARE_NATIVE("jdk/internal/util", SystemProps_Raw, vmProperties, "()[Ljava/lan
   SET_PROP(4, "jdk.boot.class.path.append");
   SET_PROP(5, thread->vm->application_classpath.chars);
 
-  return (stack_value){.obj = props->obj};
+  // Libraries read these without a null check: Objenesis picks how to allocate without a constructor by the VM's name,
+  // and Spring could not proxy any class whose constructor takes arguments
+  SET_PROP(6, "java.vm.name");
+  SET_PROP(7, "b-jvm");
+  SET_PROP(8, "java.vm.version");
+  SET_PROP(9, "3fd56c7+progate");
+  SET_PROP(10, "java.vm.info");
+  SET_PROP(11, "interpreted mode");
+
+  object result = props->obj;
+  drop_handle(thread, props);
+  return (stack_value){.obj = result};
 }
