@@ -6,6 +6,13 @@
 #include <natives-dsl.h>
 #include <reflection.h>
 
+// Resolves a class named by the constant pool of `owner`. resolve_class would use the loader of the running frame,
+// which in these natives is java.lang.Class itself: the bootstrap loader does not see classes of user-defined loaders,
+// and the failure would stay cached in the entry
+static int resolve_for(vm_thread *thread, classdesc *owner, cp_class_info *info) {
+  return resolve_class_impl(thread, info, owner->classloader);
+}
+
 DECLARE_NATIVE("java/lang", Class, registerNatives, "()V") { return value_null(); }
 
 DECLARE_NATIVE("java/lang", Class, getPrimitiveClass, "(Ljava/lang/String;)Ljava/lang/Class;") {
@@ -68,9 +75,12 @@ DECLARE_NATIVE("java/lang", Class, getEnclosingMethod0, "()[Ljava/lang/Object;")
   handle *array = make_handle(thread, CreateObjectArray1D(thread, cached_classes(thread->vm)->object, 3));
 #define data ((obj_header **)ArrayData(array->obj))
 
-  int error = resolve_class(thread, enclosing_method.class_info);
-  CHECK(!error);
-  data[0] = (void *)enclosing_method.class_info->classdesc->mirror;
+  if (resolve_for(thread, desc, enclosing_method.class_info)) {
+    drop_handle(thread, array);
+    return value_null();
+  }
+  object enclosing_class = (void *)get_class_mirror(thread, enclosing_method.class_info->classdesc);
+  data[0] = enclosing_class;
   if (enclosing_method.nat != nullptr) {
     object name = MakeJStringFromModifiedUTF8(thread, enclosing_method.nat->name, true); // todo oom
     data[1] = name;
@@ -115,8 +125,8 @@ DECLARE_NATIVE("java/lang", Class, getDeclaringClass0, "()Ljava/lang/Class;") {
     if (!outer) {
       return value_null();
     }
-    int error = resolve_class(thread, outer);
-    CHECK(!error);
+    if (resolve_for(thread, desc, outer))
+      return value_null();
     return (stack_value){.obj = (void *)get_class_mirror(thread, outer->classdesc)};
   }
   return value_null();
@@ -167,7 +177,7 @@ DECLARE_NATIVE("java/lang", Class, getPermittedSubclasses0, "()[Ljava/lang/Class
   // Unmirror all classes first in case one of them triggers a GC
   for (int i = 0; i < permitted->entries_count; ++i) {
     cp_class_info *info = permitted->entries[i];
-    if (resolve_class(thread, info)) {
+    if (resolve_for(thread, desc, info)) {
       return value_null();
     }
     get_class_mirror(thread, info->classdesc);
@@ -377,7 +387,7 @@ DECLARE_NATIVE("java/lang", Class, getDeclaredClasses0, "()[Ljava/lang/Class;") 
   if (inner_classes) {
     for (int i = 0; i < count; ++i) {
       cp_class_info *info = inner_classes->classes[i];
-      resolve_class(thread, info);
+      resolve_for(thread, cd, info);
       if (!info->classdesc)
         continue;
       obj_header *mirror = (void *)get_class_mirror(thread, info->classdesc);
@@ -440,7 +450,7 @@ DECLARE_NATIVE("java/lang", Class, isHidden, "()Z") {
 DECLARE_NATIVE("java/lang", Class, getNestHost0, "()Ljava/lang/Class;") {
   classdesc *desc = unmirror_class(obj->obj);
   cp_class_info *nest_host = desc->nest_host;
-  if (!nest_host || !resolve_class(thread, nest_host)) {
+  if (!nest_host || !resolve_for(thread, desc, nest_host)) {
     return value_null();
   }
 
@@ -540,7 +550,7 @@ DECLARE_NATIVE("java/lang", Class, getNestMembers0, "()[Ljava/lang/Class;") {
   // Like HotSpot's JVM_GetNestMembers: the nest host followed by the members its NestMembers attribute lists.
   // Libraries walk these to find nested types (Hibernate collects DialectOverride's nested annotations this way)
   classdesc *host = unmirror_class(obj->obj);
-  if (host->nest_host && resolve_class(thread, host->nest_host) == 0)
+  if (host->nest_host && resolve_for(thread, host, host->nest_host) == 0)
     host = host->nest_host->classdesc;
   attribute *attr = find_attribute_by_kind(host, ATTRIBUTE_KIND_NEST_MEMBERS);
   int listed = attr ? attr->nest_members.entries_count : 0;
@@ -549,7 +559,7 @@ DECLARE_NATIVE("java/lang", Class, getNestMembers0, "()[Ljava/lang/Class;") {
   int count = 1;
   for (int i = 0; i < listed; ++i) {
     cp_class_info *info = attr->nest_members.entries[i];
-    if (resolve_class(thread, info) == 0 && info->classdesc) {
+    if (resolve_for(thread, host, info) == 0 && info->classdesc) {
       get_class_mirror(thread, info->classdesc);
       ++count;
     } else {
