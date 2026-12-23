@@ -191,7 +191,9 @@ DECLARE_NATIVE("java/lang", Class, getPermittedSubclasses0, "()[Ljava/lang/Class
     cp_class_info *info = permitted->entries[i];
     ((object *)ArrayData(array->obj))[i] = (void *)get_class_mirror(thread, info->classdesc);
   }
-  return (stack_value){.obj = array->obj};
+  object result = array->obj;
+  drop_handle(thread, array);
+  return (stack_value){.obj = result};
 }
 
 DECLARE_NATIVE("java/lang", Class, initClassName, "()Ljava/lang/String;") {

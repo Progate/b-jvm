@@ -27,7 +27,9 @@ DECLARE_NATIVE("bjvm", SystemClassLoader, findResources0, "(Ljava/lang/String;)[
     free_heap_str(paths[i]);
   }
   arrfree(paths);
-  return (stack_value){.obj = result->obj};
+  object array = result->obj;
+  drop_handle(thread, result);
+  return (stack_value){.obj = array};
 
 on_oom:
   return value_null();
