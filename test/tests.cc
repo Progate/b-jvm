@@ -908,6 +908,12 @@ TEST_CASE("Deep recursion in GC") {
   REQUIRE(result.stdout_ == "Out of memory!\n");
 }
 
+// The receiver moves while the method reference is being resolved, and other objects take its old place
+TEST_CASE("GC while a class loader resolves the class of an invocation") {
+  auto result = run_test_case("test_files/gc_while_resolving/", true, "GcWhileResolving");
+  REQUIRE(result.stdout_ == "target\nlabeled\n");
+}
+
 // Deep enough that StackWalker fetches more than one batch, read to the end, stopped early, and left by an exception
 TEST_CASE("StackWalker on a deep stack") {
   auto result = run_test_case("test_files/deep_stack_walk/", true, "DeepStackWalk");
