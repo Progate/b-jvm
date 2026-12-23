@@ -8,6 +8,9 @@
 
 #include <arrays.h>
 #include <bjvm.h>
+extern "C" {
+#include <linkage.h>
+}
 
 #include "tests-common.h"
 
@@ -38,6 +41,28 @@ TEST_CASE("Multi-dimensional boolean array") {
         REQUIRE(val == 0);
       }
     }
+  }
+
+  free_thread(thr);
+}
+
+TEST_CASE("Linking a multidimensional array prepares every dimension") {
+  auto vm = CreateTestVM();
+  auto thr = create_main_thread(vm.get(), default_thread_options());
+  auto element = bootstrap_lookup_class(thr, STR("java/util/zip/Adler32"));
+  REQUIRE(element);
+  REQUIRE(element->state == CD_STATE_LOADED);
+
+  auto outer = element;
+  for (int i = 0; i < 3; ++i)
+    outer = get_or_create_array_classdesc(thr, outer);
+
+  REQUIRE(link_class(thr, outer) == 0);
+  auto object_class = bootstrap_lookup_class(thr, STR("java/lang/Object"));
+  for (auto dim = outer; dim != element; dim = dim->one_fewer_dim) {
+    REQUIRE(dim->state == CD_STATE_LINKED);
+    CHECK(instanceof(dim, object_class));
+    CHECK(dim->vtable.methods != nullptr);
   }
 
   free_thread(thr);

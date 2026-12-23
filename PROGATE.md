@@ -483,6 +483,9 @@ Spring Boot 4.2（webmvc・Thymeleaf・Validation・Security・Data JPA・Flyway
   二度と眠らず、待っているあいだ回り続ける
 - `natives/share/java/lang/Class.c` … `Class.forName` の配列の名前（`[Lapp.Item;`）は、要素のクラスを `loadClass` で読んで
   配列を作る。以前は配列の名前のまま渡していたので、自作のローダーにしか見えないクラスの配列を `ObjectInputStream` で戻せなかった
+- `vm/linkage.c` … まだリンクしていないクラスの多次元配列を先に読んだときも、各次元の継承関係と仮想メソッド表を作ってから
+  リンク済みにする。以前は `Class.forName("[[[Lapp.Cart;", false, loader)` で作った中間の `Cart[][]` に表がなく、
+  `Object.class.isAssignableFrom` が false を返し、配列の `hashCode()` で VM が停止した
 
 まだ残っている制約: 同期で終わる前提の経路（`invokedynamic` の解決・`getDeclaredMethods` など）から呼ばれた `loadClass` が
 眠るかロックを待つと、`CHECK(fut.status == FUTURE_READY)` で VM が落ちる。自作のローダーは `registerAsParallelCapable()` を

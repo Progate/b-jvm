@@ -74,28 +74,16 @@ void setup_super_hierarchy(classdesc *cd) {
   cd->hierarchy[cd->hierarchy_len - 1] = cd;
 }
 
-static int link_array_class(vm_thread *thread, classdesc *cd) {
-  if (cd->state >= CD_STATE_LINKED)
-    return 0;
-
-  classdesc_state st = CD_STATE_LINKED;
-  cd->state = st;
-  int status = 0;
-  if (cd->base_component) {
-    status = link_class(thread, cd->base_component);
-    if (status) {
-      st = CD_STATE_LINKAGE_ERROR;
-    }
-    // Link all higher dimensional components
-    classdesc *a = cd->base_component;
-    while (a->array_type) {
-      a = a->array_type;
-      a->state = st;
-    }
+// Resolving T[][][] can create the entire chain before T is linked. Each
+// dimension needs its own Object hierarchy and method tables before use.
+static void link_array_classes(classdesc *array) {
+  for (; array; array = array->array_type) {
+    if (array->state != CD_STATE_LOADED)
+      continue;
+    setup_super_hierarchy(array);
+    set_up_function_tables(array);
+    array->state = CD_STATE_LINKED;
   }
-  setup_super_hierarchy(cd);
-  set_up_function_tables(cd);
-  return status;
 }
 
 // Reorder fields in a class so that bigger fields are placed first.
@@ -152,8 +140,6 @@ int link_class(vm_thread *thread, classdesc *cd) {
     }
   }
 
-  setup_super_hierarchy(cd);
-
   // Link superinterfaces
   for (int i = 0; i < cd->interfaces_count; ++i) {
     int status = link_class(thread, cd->interfaces[i]->classdesc);
@@ -165,13 +151,22 @@ int link_class(vm_thread *thread, classdesc *cd) {
   }
   if (cd->kind != CD_KIND_ORDINARY) {
     DCHECK(cd->kind == CD_KIND_ORDINARY_ARRAY);
-    return link_array_class(thread, cd);
+    if (cd->base_component) {
+      int status = link_class(thread, cd->base_component);
+      if (status) {
+        for (classdesc *a = cd->base_component->array_type; a; a = a->array_type) {
+          a->state = CD_STATE_LINKAGE_ERROR;
+          a->linkage_error = thread->current_exception;
+        }
+        return status;
+      }
+    }
+    // A new array of an already linked component is not yet in its array_type chain.
+    link_array_classes(cd);
+    return 0;
   }
+  setup_super_hierarchy(cd);
   cd->state = CD_STATE_LINKED;
-  // Link the corresponding array type(s)
-  if (cd->array_type) {
-    link_array_class(thread, cd->array_type);
-  }
   // Analyze/rewrite all methods
   for (int method_i = 0; method_i < cd->methods_count; ++method_i) {
     cp_method *method = cd->methods + method_i;
@@ -248,6 +243,7 @@ int link_class(vm_thread *thread, classdesc *cd) {
 
   // Set up vtable and itables
   set_up_function_tables(cd);
+  link_array_classes(cd->array_type);
 
   return 0;
 }
