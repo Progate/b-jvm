@@ -908,6 +908,36 @@ TEST_CASE("Deep recursion in GC") {
   REQUIRE(result.stdout_ == "Out of memory!\n");
 }
 
+// The receiver moves while the method reference is being resolved, and other objects take its old place
+TEST_CASE("GC while a class loader resolves the class of an invocation") {
+  auto result = run_test_case("test_files/gc_while_resolving/", true, "GcWhileResolving");
+  REQUIRE(result.stdout_ == "target\nlabeled\n");
+}
+
+// Every Method is a GC root. One relocated twice points to a neighbour, and Parameter reads its executable from there
+TEST_CASE("Parameters of methods whose mirrors were moved by a GC") {
+  auto result = run_test_case("test_files/parameters_across_gc/", true, "ParametersAcrossGc");
+  REQUIRE(result.stdout_ == "ok\n");
+}
+
+// Deep enough that StackWalker fetches more than one batch, read to the end, stopped early, and left by an exception
+TEST_CASE("StackWalker on a deep stack") {
+  auto result = run_test_case("test_files/deep_stack_walk/", true, "DeepStackWalk");
+  REQUIRE(result.stdout_ == "13000\n[middle, middle]\nwalked fail\n");
+}
+
+#ifndef EMSCRIPTEN
+TEST_CASE("Writing to a socket closed by the peer") {
+  auto result = run_test_case("test_files/broken_pipe/", true, "BrokenPipe");
+  REQUIRE(result.stdout_ == "java.net.SocketException\nstill running\n");
+}
+#endif
+
+TEST_CASE("Finding the roots of the classpath with an empty resource name") {
+  auto result = run_test_case("test_files/classpath_roots/", true, "ClasspathRoots");
+  REQUIRE(result.stdout_ == "file true\n");
+}
+
 TEST_CASE("Weak references") {
   auto result = run_test_case("test_files/weak_references", true, "WeakReferences");
   REQUIRE(result.stdout_ == R"(Egg

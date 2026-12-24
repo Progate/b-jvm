@@ -16,6 +16,7 @@
 #include <exceptions.h>
 #include <gc.h>
 #include <reflection.h>
+#include <signal.h>
 
 #include "cached_classdescs.h"
 #include <errno.h>
@@ -695,6 +696,9 @@ vm *create_vm(const vm_options options) {
   // java.io.tmpdir=/tmp に依存するコード（Tomcat の一時ディレクトリ等）のため
   // 最低限のディレクトリだけ先に作る
   (void)mkdir("/tmp", 0777);
+  // 相手が閉じたソケットに書くと SIGPIPE が届き、既定の動作ではプロセスごと終わる。HotSpot も VM を作るときに
+  // 受け取るようにするので、無視して EPIPE で失敗させる（Java には SocketException になって届く）
+  signal(SIGPIPE, SIG_IGN);
 
   vm->application_classpath = make_heap_str_from(options.classpath);
   vm->exit_status = -1; // "System.exit has not been called"

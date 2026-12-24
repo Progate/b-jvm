@@ -487,6 +487,27 @@ Spring Boot 4.2（webmvc・Thymeleaf・Validation・Security・Data JPA・Flyway
   リンク済みにする。以前は `Class.forName("[[[Lapp.Cart;", false, loader)` で作った中間の `Cart[][]` に表がなく、
   `Object.class.isAssignableFrom` が false を返し、配列の `hashCode()` で VM が停止した
 
+長く動かすアプリで見つかった、まれに落ちるもの:
+
+- `vm/bjvm.c` … VM を作るときに `SIGPIPE` を無視する。相手が閉じたソケットに書くとこのシグナルが届き、既定の動作で
+  プロセスごと終わっていた（ブラウザで再読み込みを続けるだけで、Tomcat のアプリが何も言わずに止まる）。HotSpot も VM を
+  作るときに受け取るようにするので、Java には `SocketException` になって届く
+- `natives/share/java/lang/StackWalker.c` … スタックを読む控えを、`callStackWalk` が戻るときに 1 度だけ解放する。以前は
+  `fetchStackFrames` が読み終えたところで解放し、Java が終わりを確かめるためにもう一度呼ぶので、解放した控えを読んで
+  二重に解放していた。途中で読むのをやめたときと例外で抜けたときは、逆に解放していなかった
+- `vm/interpreter2.c` … invokevirtual / invokeinterface は、メソッドを解決したあとで呼び出しの対象を読み直す。解決は
+  自作のローダーの `loadClass` を走らせるので、その途中の GC で対象が動く。以前は動く前の場所からクラスを読み、メソッドの
+  名前が空の `AbstractMethodError` になるか、別のメソッドを呼んでいた
+- `vm/gc.c` … `cp_method` の `reflection_method` と `reflection_ctor` は同じ場所（union）なので、GC の根には 1 度だけ載せる。
+  2 度載せると 2 度動かし、2 度目は「新しい場所に元あったもの」の行き先に書き換わる。`Parameter` の `executable` が
+  無関係のオブジェクトになり、`Parameter.isNamePresent()` が同じ `AbstractMethodError` で落ちていた
+- `vm/gc.c`・`vm/roundrobin_scheduler.c` … 根の表を、伸びたときに場所が変わってもよい形で渡す
+- `vm/classpath.c` … 名前が空のリソース（`getResources("")`）で長さが桁あふれし、名前の後ろのメモリを `..` が見つかるまで
+  読んでいた。クラスパスのディレクトリを返す
+
+根の重複と古いポインタは、GC を決まった回数の割り当てごとに走らせ、毎回新しいヒープへ写して元のヒープを読み書き禁止に
+すると、その場で止まるので見つけやすい（重複は、根の表を並べ替えて隣と比べる）。
+
 まだ残っている制約: 同期で終わる前提の経路（`invokedynamic` の解決・`getDeclaredMethods` など）から呼ばれた `loadClass` が
 眠るかロックを待つと、`CHECK(fut.status == FUTURE_READY)` で VM が落ちる。自作のローダーは `registerAsParallelCapable()` を
 呼び、`loadClass` の中で待たないようにする

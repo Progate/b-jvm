@@ -2128,8 +2128,11 @@ __attribute__((noinline)) static s64 invokevirtual_impl_void(ARGS_VOID) {
   }
 
   // Resolving initializes the class, which may run for longer than a time slice or wait for another thread
-  if (!method_info->resolved)
+  if (!method_info->resolved) {
     TryResolve(thread, insn, frame, sp);
+    // Resolving can run the loadClass of a user class loader, and a GC there moves the receiver
+    receiver = (sp - argc)->obj;
+  }
   mark_insn_returns(insn);
 
   // If we found a signature-polymorphic method, transmogrify into a insn_invokesigpoly
@@ -2254,8 +2257,10 @@ __attribute__((noinline)) static s64 invokeinterface_impl_void(ARGS_VOID) {
     return RETVAL_EXCEPTION_THROWN;
   }
 
-  if (!method_info->resolved)
+  if (!method_info->resolved) {
     TryResolve(thread, insn, frame, sp);
+    receiver = (sp - argc)->obj; // may have moved, see invokevirtual
+  }
 
   if (!(method_info->resolved->my_class->access_flags & ACCESS_INTERFACE)) {
     insn->kind = insn_invokevirtual;
