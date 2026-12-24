@@ -658,7 +658,11 @@ typedef struct {
   int insn_count;
   int max_formal_pc;
 
+  // nullptr until the method is called for the first time (see decode_method_code)
   bytecode_insn *code;
+  // The attribute from code_length on, kept until then
+  const u8 *raw;
+  u32 raw_length;
   attribute_exception_table *exception_table;
   attribute_line_number_table *line_number_table;
   attribute_local_variable_table *local_variable_table;
@@ -914,7 +918,6 @@ typedef struct classdesc {
 
   type_kind primitive_component; // primitives and array types only
 
-  int indy_insns_count;
   bytecode_insn **indy_insns;    // used to get GC roots to CallSites
   bytecode_insn **sigpoly_insns; // used to get GC roots to MethodTypes
 
@@ -953,6 +956,13 @@ typedef enum { PARSE_SUCCESS = 0, PARSE_ERR = 1 } parse_result_t;
  * @param error Where to write the error string. If nullptr, error is ignored.
  */
 parse_result_t parse_classfile(const u8 *bytes, size_t len, classdesc *result, heap_string *error);
+/**
+ * Decode the Code attribute of a method, which parse_classfile leaves raw. Most methods of a loaded class are never
+ * called, and the decoded instructions are several times the size of the bytecode.
+ *
+ * Returns nonzero and an error the caller frees if the code is malformed.
+ */
+int decode_method_code(cp_method *method, heap_string *error);
 
 // Implemented in pretty_print.c
 

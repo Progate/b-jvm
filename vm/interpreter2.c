@@ -1820,6 +1820,13 @@ static bool is_return_insn(insn_code_kind kind) {
          kind == insn_dreturn;
 }
 
+// Whether a method that is not decoded yet is a plain getter: code_length 5, aload_0, getfield (3 bytes), xreturn
+static bool is_raw_getter(const attribute_code *code) {
+  const u8 *raw = code->raw;
+  return code->raw_length >= 9 && !raw[0] && !raw[1] && !raw[2] && raw[3] == 5 && raw[4] == 0x2a && raw[5] == 0xb4 &&
+         raw[8] >= 0xac && raw[8] <= 0xb0;
+}
+
 u8 find_call_intrinsic(slice class_name, const cp_method *method) {
   if (method->access_flags & (ACCESS_NATIVE | ACCESS_ABSTRACT))
     return CALL_INTRINSIC_NONE;
@@ -1847,18 +1854,21 @@ u8 find_call_intrinsic(slice class_name, const cp_method *method) {
   }
   // A plain getter: the body is `aload_0; getfield; xreturn`. Kotlin compiles every property read to one
   attribute_code *code = method->code;
-  if (!(method->access_flags & (ACCESS_STATIC | ACCESS_SYNCHRONIZED)) && code && code->insn_count == 3 && code->code[0].kind == insn_aload &&
-      code->code[0].index == 0 && code->code[1].kind == insn_getfield && is_return_insn(code->code[2].kind))
-    return CALL_INTRINSIC_GETTER;
+  if (!(method->access_flags & (ACCESS_STATIC | ACCESS_SYNCHRONIZED)) && code) {
+    if (code->code ? code->insn_count == 3 && code->code[0].kind == insn_aload && code->code[0].index == 0 &&
+                         code->code[1].kind == insn_getfield && is_return_insn(code->code[2].kind)
+                   : is_raw_getter(code))
+      return CALL_INTRINSIC_GETTER;
+  }
   return CALL_INTRINSIC_NONE;
 }
 
 // A getter whose getfield has been resolved (the interpreter rewrites the instruction on its first run, which the
 // declined calls do). Reads the field the same way the getfield_X handlers do
 static bool run_getter(const cp_method *method, obj_header *receiver, stack_value *result) {
-  const bytecode_insn *getfield = &method->code->code[1];
-  if (!receiver)
+  if (!receiver || !method->code->code)
     return false;
+  const bytecode_insn *getfield = &method->code->code[1];
   char *field = (char *)receiver + (size_t)getfield->ic2;
   *result = (stack_value){.l = 0};
   switch (getfield->kind) {

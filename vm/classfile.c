@@ -63,6 +63,7 @@ void free_classfile(classdesc cf) {
   for (int i = 0; i < cf.methods_count; ++i)
     free_method(&cf.methods[i]);
   arrfree(cf.sigpoly_insns);
+  arrfree(cf.indy_insns);
   arena_uninit(&cf.arena);
 }
 
@@ -151,7 +152,8 @@ typedef struct {
   bytecode_insn *volatile scratch;
   size_t scratch_capacity;
 
-  int indy_insns_count;
+  // Decode the methods while parsing the class. Classes before StackMapTable need it to know if they have one
+  bool decode_methods;
 } classfile_parse_ctx;
 
 // See: 4.4.7. The CONSTANT_Utf8_info Structure
@@ -1188,9 +1190,8 @@ static void parse_bootstrap_methods_attribute(cf_byteslice attr_reader, attribut
 static void parse_attribute(cf_byteslice *reader, classfile_parse_ctx *ctx, attribute *attr);
 
 // NOLINTNEXTLINE(misc-no-recursion)
-static attribute_code parse_code_attribute(cf_byteslice attr_reader, classfile_parse_ctx *ctx) {
-  u16 max_stack = reader_next_u16(&attr_reader, "max stack");
-  u16 max_locals = reader_next_u16(&attr_reader, "max locals");
+static attribute_code parse_code_attribute(cf_byteslice attr_reader, classfile_parse_ctx *ctx, u16 max_stack,
+                                           u16 max_locals) {
   u32 code_length = reader_next_u32(&attr_reader, "code length");
 
   if (!code_length || code_length > UINT16_MAX) // JVMS 4.7.3
@@ -1219,7 +1220,6 @@ static attribute_code parse_code_attribute(cf_byteslice attr_reader, classfile_p
     int pc = code_reader.bytes - code_start;
     pc_to_insn[pc] = insn_count;
     decoded[insn_count] = parse_insn(&code_reader, pc, ctx);
-    ctx->indy_insns_count += decoded[insn_count].kind == insn_invokedynamic;
     ++insn_count;
   }
 
@@ -1363,7 +1363,16 @@ static void parse_attribute(cf_byteslice *reader, classfile_parse_ctx *ctx, attr
   cf_byteslice attr_reader = reader_get_slice(reader, attr->length, "Attribute data");
   if (utf8_equals(attr->name, "Code")) {
     attr->kind = ATTRIBUTE_KIND_CODE;
-    attr->code = parse_code_attribute(attr_reader, ctx);
+    u16 max_stack = reader_next_u16(&attr_reader, "max stack");
+    u16 max_locals = reader_next_u16(&attr_reader, "max locals");
+    if (ctx->decode_methods) {
+      attr->code = parse_code_attribute(attr_reader, ctx, max_stack, max_locals);
+    } else {
+      u8 *raw = arena_alloc(ctx->arena, attr_reader.len, 1);
+      memcpy(raw, attr_reader.bytes, attr_reader.len);
+      attr->code = (attribute_code){
+          .max_stack = max_stack, .max_locals = max_locals, .raw = raw, .raw_length = attr_reader.len};
+    }
   } else if (utf8_equals(attr->name, "StackMapTable")) {
     attr->kind = ATTRIBUTE_KIND_STACK_MAP_TABLE;
     attr->smt.entries_count = reader_next_u16(&attr_reader, "stack map table count");
@@ -1682,6 +1691,32 @@ static int no_smt_found(attribute_code *code) {
   return 1;
 }
 
+// Add pointers to the invokedynamic instructions of a method, for their CallSites to be GC roots
+static void collect_indy_insns(cp_method *method) {
+  if (!method->code || !method->code->code)
+    return;
+  for (int i = 0; i < method->code->insn_count; ++i)
+    if (method->code->code[i].kind == insn_invokedynamic)
+      arrput(method->my_class->indy_insns, method->code->code + i);
+}
+
+int decode_method_code(cp_method *method, heap_string *error) {
+  attribute_code *code = method->code;
+  classfile_parse_ctx ctx = {.cp = method->my_class->pool, .arena = &method->my_class->arena};
+  if (setjmp(format_error_jmp_buf)) {
+    free(ctx.scratch);
+    *error = make_heap_str_from((slice){.chars = format_error_msg, .len = strlen(format_error_msg)});
+    if (format_error_needs_free)
+      free(format_error_msg);
+    return -1;
+  }
+  cf_byteslice raw = {.bytes = (u8 *)code->raw, .len = code->raw_length};
+  *code = parse_code_attribute(raw, &ctx, code->max_stack, code->max_locals);
+  free(ctx.scratch);
+  collect_indy_insns(method);
+  return 0;
+}
+
 parse_result_t parse_classfile(const u8 *bytes, size_t len, classdesc *result, heap_string *error) {
   cf_byteslice reader = {.bytes = bytes, .len = len};
   classdesc *cf = result;
@@ -1711,6 +1746,7 @@ parse_result_t parse_classfile(const u8 *bytes, size_t len, classdesc *result, h
   u16 major = reader_next_u16(&reader, "major version");
 
   bool maybe_missing_smt = major < 50;
+  ctx.decode_methods = maybe_missing_smt;
   (void)minor;
 
   cf->pool = parse_constant_pool(&reader, &ctx);
@@ -1760,6 +1796,7 @@ parse_result_t parse_classfile(const u8 *bytes, size_t len, classdesc *result, h
   cf->methods = arena_alloc(ctx.arena, cf->methods_count, sizeof(cp_method));
 
   cf->sigpoly_insns = nullptr;
+  cf->indy_insns = nullptr;
   cf->array_type = nullptr;
 
   bool in_MethodHandle =
@@ -1801,22 +1838,8 @@ parse_result_t parse_classfile(const u8 *bytes, size_t len, classdesc *result, h
   link_bootstrap_methods(cf);
   result->state = CD_STATE_LOADED;
 
-  // Add indy instruction pointers
-  cf->indy_insns_count = ctx.indy_insns_count;
-  cf->indy_insns = arena_alloc(&cf->arena, ctx.indy_insns_count, sizeof(bytecode_insn *));
-  for (int i = 0, indy_i = 0; i < cf->methods_count; ++i) {
-    cp_method *method = cf->methods + i;
-    if (method->code) {
-      // Add pointers to indy instructions for their CallSites to be GC roots
-      for (int j = 0; j < method->code->insn_count; ++j) {
-        bytecode_insn *insn = method->code->code + j;
-        if (insn->kind == insn_invokedynamic) {
-          DCHECK(indy_i < ctx.indy_insns_count);
-          cf->indy_insns[indy_i++] = insn;
-        }
-      }
-    }
-  }
+  for (int i = 0; i < cf->methods_count; ++i)
+    collect_indy_insns(cf->methods + i);
 
   free(ctx.scratch);
   return PARSE_SUCCESS;
