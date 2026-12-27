@@ -12,7 +12,19 @@
 
 DECLARE_NATIVE("java/io", UnixFileSystem, initIDs, "()V") { return value_null(); }
 
-DECLARE_NATIVE("java/io", UnixFileSystem, checkAccess0, "(Ljava/io/File;I)Z") { return (stack_value){.i = 1}; }
+// File.canRead() / canWrite() / canExecute(). FileSystem.ACCESS_READ/WRITE/EXECUTE are 4/2/1, the values of
+// R_OK/W_OK/X_OK. A file that does not exist is not accessible.
+DECLARE_NATIVE("java/io", UnixFileSystem, checkAccess0, "(Ljava/io/File;I)Z") {
+  obj_header *path = LoadFieldObject(args[0].handle->obj, "java/lang/String", "path");
+  int mode = args[1].i;
+  heap_string path_str = AsHeapString(path, on_oom);
+  int result = access(path_str.chars, mode);
+  free_heap_str(path_str);
+  return (stack_value){.i = result == 0};
+
+on_oom:
+  return value_null();
+}
 
 DECLARE_ASYNC_NATIVE("java/io", UnixFileSystem, getBooleanAttributes0, "(Ljava/io/File;)I", locals(),
                      invoked_methods()) {
