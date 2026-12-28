@@ -170,13 +170,18 @@ TEST_CASE("Methods are decoded and analyzed on their first call") {
   CHECK(mod->code_analysis != nullptr);
   CHECK(div->code->code == nullptr); // only the method that was called
 
-  // An invalid opcode is found by the call, every time
-  const_cast<u8 *>(div->code->raw)[4] = 0xcb;
-  for (int i = 0; i < 2; ++i) {
-    call_interpreter_synchronous(thr, div, args);
-    REQUIRE(thr->current_exception);
-    CHECK(to_string_view(thr->current_exception->descriptor->name) == "java/lang/VerifyError");
-    thr->current_exception = nullptr;
+  // Broken bytecode is found by the call, every time
+  auto max = method_lookup(cd, STR("max"), STR("(II)I"), false, false);
+  REQUIRE(max);
+  const_cast<u8 *>(div->code->raw)[4] = 0xcb; // an invalid opcode, which cannot be decoded
+  const_cast<u8 *>(max->code->raw)[4] = 0x22; // fload_0 of an int, which only the analysis rejects
+  for (auto broken : {div, max}) {
+    for (int i = 0; i < 3; ++i) {
+      call_interpreter_synchronous(thr, broken, args);
+      REQUIRE(thr->current_exception);
+      CHECK(to_string_view(thr->current_exception->descriptor->name) == "java/lang/VerifyError");
+      thr->current_exception = nullptr;
+    }
   }
 
   free_thread(thr);

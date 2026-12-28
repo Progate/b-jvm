@@ -31,6 +31,30 @@ on_oom:
   return value_null();
 }
 
+static void write_to_fd(vm_thread *thread, s32 unix_fd, char *buf, s32 length) {
+  if (unix_fd == 1 && thread->vm->write_stdout) {
+    thread->vm->write_stdout(buf, length, thread->vm->stdio_override_param);
+  } else if (unix_fd == 2 && thread->vm->write_stderr) {
+    thread->vm->write_stderr(buf, length, thread->vm->stdio_override_param);
+  } else {              // do an actual syscall
+    if (unix_fd == 2) { // for some reason stderr needs this??
+      fprintf(stderr, "%.*s", length, buf);
+    } else {
+      while (length > 0) {
+        s32 written = (s32)write(unix_fd, buf, length);
+
+        if (written < 0) {
+          raise_vm_exception(thread, STR("java/io/IOException"), STR("Error writing file"));
+          return;
+        }
+
+        length -= written;
+        buf += written;
+      }
+    }
+  }
+}
+
 DECLARE_NATIVE("java/io", FileOutputStream, writeBytes, "([BIIZ)V") {
   obj_header *fd = LoadFieldObject(obj->obj, "java/io/FileDescriptor", "fd");
   s32 unix_fd = LoadFieldInt(fd, "fd");
@@ -48,27 +72,15 @@ DECLARE_NATIVE("java/io", FileOutputStream, writeBytes, "([BIIZ)V") {
 
   char *buf = data + offset;
 
-  if (unix_fd == 1 && thread->vm->write_stdout) {
-    thread->vm->write_stdout(buf, length, thread->vm->stdio_override_param);
-  } else if (unix_fd == 2 && thread->vm->write_stderr) {
-    thread->vm->write_stderr(buf, length, thread->vm->stdio_override_param);
-  } else {              // do an actual syscall
-    if (unix_fd == 2) { // for some reason stderr needs this??
-      fprintf(stderr, "%.*s", length, buf);
-    } else {
-      while (length > 0) {
-        s32 written = (s32)write(unix_fd, buf, length);
+  write_to_fd(thread, unix_fd, buf, length);
+  return value_null();
+}
 
-        if (written < 0) {
-          raise_vm_exception(thread, STR("java/io/IOException"), STR("Error writing file"));
-          return value_null();
-        }
-
-        length -= written;
-        buf += written;
-      }
-    }
-  }
+// The body of write(int). Only the low eight bits are written
+DECLARE_NATIVE("java/io", FileOutputStream, write, "(IZ)V") {
+  obj_header *fd = LoadFieldObject(obj->obj, "java/io/FileDescriptor", "fd");
+  char byte = (char)args[0].i;
+  write_to_fd(thread, LoadFieldInt(fd, "fd"), &byte, 1);
   return value_null();
 }
 
