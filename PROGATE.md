@@ -39,7 +39,9 @@ ECJ（Eclipse の batch コンパイラ）を動かそうとして見つかっ�
 - `natives/share/sun/nio/fs/UnixNativeDispatcher.c` … `UnixFileDispatcherImpl` の
   read0/pread0/write0/pwrite0/seek0/truncate0/force0/close0。mmap 側しか実装されておらず、
   `Files.newInputStream` など java.nio 経由が全部 unsatisfied link error になっていた
-- `natives/share/java/io/UnixFileSystem.c` … `list0`（`File.list()`）
+- `natives/share/java/io/UnixFileSystem.c` … `list0`（`File.list()`）・`checkAccess0`（`File.canRead()` など）。
+  `checkAccess0` は元は常に true を返していたので、無いファイルも「読める」ことになり、Spring が `file:` の
+  場所から静的ファイルを探すと、404 ではなく 500 になっていた
 - `natives/share/java/lang/Runtime.c` + `vm/bjvm.h` … `Shutdown.halt0` が no-op で
   `System.exit` の終了コードが取れなかった。記録して `ffi_take_exit_status` で公開する
 - `vm/bin/main.c` … `ffi_create_string_array`（`main(String[])` の引数）と `ffi_take_exit_status`
