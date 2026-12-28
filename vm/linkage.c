@@ -126,10 +126,14 @@ void create_template_interpreter_frame(cp_method *method) {
 
 int prepare_method_code(vm_thread *thread, cp_method *method) {
   attribute_code *code = method->code;
+  const attribute_code not_analyzed = *code;
   heap_string error_str = {}; // some of the checks fail without a message
   if (analyze_method_code(method, &error_str) != 0) {
-    free_code_analysis(method->code_analysis); // the next call must fail the same way
+    // The next call must fail the same way. Decoding sets the real frame size, with which that call would skip the
+    // analysis and run on an empty template frame
+    free_code_analysis(method->code_analysis);
     method->code_analysis = nullptr;
+    *code = not_analyzed;
     raise_verify_error(thread, hslc(error_str));
     free_heap_str(error_str);
     return -1;
