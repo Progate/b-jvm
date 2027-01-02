@@ -1,3 +1,4 @@
+#include <gc.h>
 #include <natives-dsl.h>
 #include <roundrobin_scheduler.h>
 
@@ -11,6 +12,8 @@ DECLARE_NATIVE("java/lang", Runtime, maxMemory, "()J") { return (stack_value){.l
 
 DECLARE_NATIVE("java/lang", Runtime, gc, "()V") {
   major_gc(thread->vm);
+  // 空いたところを OS に返す。割り当てが足りなくなって走る GC では返さない（すぐにまた使うので、返すぶんだけ遅くなる）
+  release_unused_heap(thread->vm);
   return value_null();
 }
 

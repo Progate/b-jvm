@@ -497,6 +497,8 @@ typedef struct vm {
   // which is the alignment of BJVM objects.
   size_t heap_used;
   size_t heap_capacity;
+  // End of the part of the heap that has ever held objects since it was last handed back to the OS
+  size_t heap_touched;
 
   // Handles referenced from JS
   obj_header **js_handles;

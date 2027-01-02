@@ -495,6 +495,12 @@ Spring Boot 4.2（webmvc・Thymeleaf・Validation・Security・Data JPA・Flyway
   リンク済みにする。以前は `Class.forName("[[[Lapp.Cart;", false, loader)` で作った中間の `Cart[][]` に表がなく、
   `Object.class.isAssignableFrom` が false を返し、配列の `hashCode()` で VM が停止した
 
+起動し終えた JVM をメモリごと書き出して配るためのもの:
+
+- `vm/gc.c`・`vm/gc.h`・`vm/bjvm.h`・`natives/share/java/lang/Runtime.c` … `System.gc()` のあと、ヒープの空いたところを
+  `madvise(MADV_DONTNEED)` で OS に返す（HotSpot の `System.gc()` もヒープを縮めて返す）。GC は同じ場所で詰めるだけなので、
+  返さないと空いたところに古いオブジェクトが残り、書き出したデータに混ざる。割り当てが足りなくなって走る GC では返さない
+
 長く動かすアプリで見つかった、まれに落ちるもの:
 
 - `vm/bjvm.c` … VM を作るときに `SIGPIPE` を無視する。相手が閉じたソケットに書くとこのシグナルが届き、既定の動作で
