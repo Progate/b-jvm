@@ -8,6 +8,11 @@
 #include <gc.h>
 #include <roundrobin_scheduler.h>
 
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 typedef struct gc_ctx {
   vm *vm;
 
@@ -417,6 +422,9 @@ void relocate_instance_fields(gc_ctx *ctx) {
 void major_gc(vm *vm) {
   // TODO wait for all threads to get ready (for now we'll just call this from
   // an already-running thread)
+  if (vm->heap_used > vm->heap_touched)
+    vm->heap_touched = vm->heap_used;
+
   gc_ctx ctx = {.vm = vm, .Reference = cached_classes(vm)->reference};
   major_gc_enumerate_gc_roots(&ctx);
 
@@ -495,4 +503,22 @@ void major_gc(vm *vm) {
 
   vm->heap = new_heap;
   vm->heap_used = align_up(write_ptr - new_heap, 8);
+}
+
+void release_unused_heap(vm *vm) {
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__)
+  // MADV_DONTNEED drops whole pages, so keep the page that holds the last object. bump_allocate clears what it hands
+  // out, so it does not matter that the dropped pages read back as zeros. Pages past heap_touched have never been
+  // written; leave them alone, because an OS without demand paging would clear them, and so allocate them, instead.
+  uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+  uintptr_t start = align_up((uintptr_t)vm->heap + vm->heap_used, page);
+  uintptr_t end = align_up((uintptr_t)vm->heap + vm->heap_touched, page);
+  uintptr_t limit = ((uintptr_t)vm->heap + vm->heap_capacity) & ~(page - 1);
+  if (end > limit)
+    end = limit;
+  if (start < end && madvise((void *)start, end - start, MADV_DONTNEED) == 0)
+    vm->heap_touched = vm->heap_used;
+#else
+  (void)vm;
+#endif
 }
